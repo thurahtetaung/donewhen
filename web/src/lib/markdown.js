@@ -77,6 +77,23 @@ function linkIssueKeys(token, inLink, prefix) {
 		.join('');
 }
 
+// escapeRawText escapes text that marked left as raw HTML. After an inline
+// <kbd>, <pre>, <code> or <script> tag marked passes the following text
+// through unescaped, meant for HTML that is allowed to run. Here raw HTML is
+// shown as text (renderer.html below), so that text needs escaping too, or an
+// unfinished tag in it (<img src=x onerror=...) would become an element.
+// Escaped text differs from its source whenever there was something to
+// escape, so text equal to its source is either raw or safe as it is, and
+// escaping it changes only the raw kind. Entities such as &amp; stay as they
+// are, as marked keeps them in all other text.
+function escapeRawText(token) {
+	if (token.type !== 'text' || token.tokens || token.text !== token.raw) return;
+	token.text = token.text.replace(/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, (c) => TEXT_ESCAPES[c]);
+}
+
+// marked's own escapes for text.
+const TEXT_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
 // renderMarkdown returns HTML with mermaid blocks left as <pre data-mermaid>
 // placeholders that renderMermaid() then upgrades to SVG. Keys with keyPrefix
 // (the active workspace's) become links to their issue.
@@ -115,7 +132,10 @@ export function renderMarkdown(src, keyPrefix = '') {
 	// What marked.parse does, with our own walk between lexer and parser.
 	const options = { ...marked.defaults, renderer };
 	const tokens = marked.lexer(src, options);
-	if (prefix) walk(tokens, (token, inLink) => linkIssueKeys(token, inLink, prefix));
+	walk(tokens, (token, inLink) => {
+		escapeRawText(token);
+		if (prefix) linkIssueKeys(token, inLink, prefix);
+	});
 	return marked.parser(tokens, options);
 }
 

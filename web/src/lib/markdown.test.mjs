@@ -124,6 +124,34 @@ test('the existing safety rules still hold', () => {
 	assert.ok(html.includes('&amp; &quot;' + key('DW-2') + '&quot;'), html);
 });
 
+test('text after an inline raw HTML tag is escaped like other text', () => {
+	// After <kbd>, <pre>, <code> or <script> marked leaves the following text
+	// raw. The tag itself is shown as text, so an unfinished tag after it must
+	// not become an element.
+	for (const tag of ['kbd', 'pre', 'code', 'script', 'KBD']) {
+		for (const prefix of ['', P]) {
+			const html = renderMarkdown(`a <${tag}> <img src=x onerror=alert(1)// b`, prefix);
+			assert.equal(html.trim(), `<p>a &lt;${tag}&gt; &lt;img src=x onerror=alert(1)// b</p>`, tag);
+		}
+	}
+	// The raw mode lasts past the paragraph and reaches link text and lists.
+	for (const src of [
+		'a <kbd>\n\nnext <img src=x onerror=alert(1)// c',
+		'<kbd> [x <img src=x onerror=alert(1)// y](/a)',
+		'- <code> <img src=x onerror=alert(1)//'
+	]) {
+		assert.ok(!renderMarkdown(src, P).includes('<img'), src);
+	}
+});
+
+test('entities after an inline raw HTML tag stay as they are', () => {
+	assert.equal(
+		renderMarkdown('a <kbd> &amp; &#39; &#x27; &copy; & "q" DW-1', P).trim(),
+		`<p>a &lt;kbd&gt; &amp; &#39; &#x27; &copy; &amp; &quot;q&quot; ${key('DW-1')}</p>`
+	);
+	assert.equal(renderMarkdown('plain &amp; &copy; & <b>').trim(), '<p>plain &amp; &copy; &amp; &lt;b&gt;</p>');
+});
+
 // Linking keys reads each piece of text once and walks the tokens once, so it
 // adds little to marked's own parse. These inputs once took seconds to
 // minutes: long tokens, and texts with many tokens.
