@@ -463,6 +463,7 @@ func (d *deps) register(s *server.MCPServer) {
 		mcp.WithArray("labels", mcp.Description("Label names (exclusive groups enforced)"),
 			mcp.Items(map[string]any{"type": "string"})),
 		mcp.WithString("reason", mcp.Description("Why the issue is blocked. Required when 'state' is Blocked; shown on the Blocked page (1-500 characters).")),
+		mcp.WithString("parent", mcp.Description("Parent issue key (e.g. DW-12) — makes this issue its sub-issue. Pass an empty string to remove the parent; omit 'parent' to leave it unchanged.")),
 		mcp.WithArray("blockedBy", mcp.Description("Keys of the tickets this one waits on (blocked by); replaces the list."),
 			mcp.Items(map[string]any{"type": "string"})),
 		wsArg(),
@@ -639,6 +640,7 @@ func (d *deps) handleSaveIssue(ctx context.Context, req mcp.CallToolRequest) (*m
 			DescriptionMD: req.GetString("description", ""),
 			StateName:     req.GetString("state", ""),
 			ProjectID:     strp(req.GetString("project", "")),
+			ParentKey:     strp(req.GetString("parent", "")),
 			Priority:      req.GetInt("priority", 0),
 			LabelNames:    labels,
 		}, auth.ActorAI)
@@ -680,6 +682,7 @@ func (d *deps) handleSaveIssue(ctx context.Context, req mcp.CallToolRequest) (*m
 		p.ReplaceLabels = true
 		p.LabelNames = labels
 	}
+	p.SetParentKey(argString(req, "parent"))
 	is, err := d.svc.UpdateIssue(ctx, wsID, existing.ID, p, auth.ActorAI)
 	if err != nil {
 		return toolErr(err), nil

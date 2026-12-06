@@ -465,7 +465,7 @@ func (s *Store) CreateIssue(ctx context.Context, wsID string, in IssueInput) (mo
 			INSERT INTO issues (workspace_id, number, key, title, description_md, state_id, project_id, assignee_id, priority, position, parent_key)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
 			wsID, number, key, in.Title, in.DescriptionMD, stateID, in.ProjectID, in.AssigneeID,
-			in.Priority, float64(number), in.ParentKey,
+			in.Priority, float64(number), parentKeyArg(in.ParentKey),
 		).Scan(&id)
 		if err == nil {
 			if err := sp.Commit(ctx); err != nil {
@@ -553,6 +553,45 @@ func (s *Store) checkRefsTx(ctx context.Context, tx pgx.Tx, wsID string, project
 	return nil
 }
 
+// parentKeyArg normalises a parent reference: an empty key means "no parent",
+// stored as NULL rather than an empty string, so a cleared parent reads back as
+// null on every surface.
+func parentKeyArg(p *string) *string {
+	if p == nil || *p == "" {
+		return nil
+	}
+	return p
+}
+
+// checkParentTx rejects a parent that is the issue itself or sits beneath it:
+// either edge would close a loop, and the tree views walk parent_key until it
+// is empty. parent_key is free text (not a foreign key), so this walk is the
+// only guard against a loop.
+func (s *Store) checkParentTx(ctx context.Context, tx pgx.Tx, wsID, selfKey, parentKey string) error {
+	if strings.EqualFold(parentKey, selfKey) {
+		return invalid("invalid_parent: an issue cannot be its own parent")
+	}
+	var loop bool
+	err := tx.QueryRow(ctx, `
+		WITH RECURSIVE up(key, parent_key, depth) AS (
+			SELECT upper(key), upper(parent_key), 1
+			  FROM issues WHERE upper(key)=upper($2) AND workspace_id=$1
+			UNION ALL
+			SELECT upper(i.key), upper(i.parent_key), up.depth+1
+			  FROM issues i JOIN up ON upper(i.key)=up.parent_key
+			 WHERE i.workspace_id=$1 AND up.depth < 64
+		)
+		SELECT EXISTS (SELECT 1 FROM up WHERE key=upper($3))`,
+		wsID, parentKey, selfKey).Scan(&loop)
+	if err != nil {
+		return err
+	}
+	if loop {
+		return invalid("invalid_parent: %s sits under this issue, so it cannot be its parent", parentKey)
+	}
+	return nil
+}
+
 // IssuePatch carries optional updates; nil fields are left unchanged.
 type IssuePatch struct {
 	Title         *string
@@ -586,6 +625,17 @@ type IssuePatch struct {
 	// BlockedReason is why the issue is moving to Blocked; required for that
 	// move and stored as a blocked_reason comment by Actor in the same tx.
 	BlockedReason string
+}
+
+// SetParentKey records the parent a patch asks for. A key sets it, a present
+// empty string clears it, and nil leaves it as it is — the same three cases on
+// every surface (the REST PATCH and MCP save_issue both call this).
+func (p *IssuePatch) SetParentKey(key *string) {
+	if key == nil {
+		return
+	}
+	p.SetParent = true
+	p.ParentKey = key
 }
 
 // StaleError refuses an update whose ExpectedUpdatedAt no longer matches: someone
@@ -631,6 +681,11 @@ func (s *Store) UpdateIssue(ctx context.Context, wsID, id string, p IssuePatch) 
 	}
 	if err := s.checkRefsTx(ctx, tx, wsID, refProject, refAssignee, refParent); err != nil {
 		return models.Issue{}, err
+	}
+	if refParent != nil && *refParent != "" {
+		if err := s.checkParentTx(ctx, tx, wsID, before.Key, *refParent); err != nil {
+			return models.Issue{}, err
+		}
 	}
 
 	sets := []string{}
@@ -687,7 +742,7 @@ func (s *Store) UpdateIssue(ctx context.Context, wsID, id string, p IssuePatch) 
 		set("project_id", p.ProjectID)
 	}
 	if p.SetParent && ptrStr(p.ParentKey) != ptrStr(before.ParentKey) {
-		set("parent_key", p.ParentKey)
+		set("parent_key", parentKeyArg(p.ParentKey))
 	}
 	if p.SetAssignee && ptrStr(p.AssigneeID) != ptrStr(before.AssigneeID) {
 		set("assignee_id", p.AssigneeID)

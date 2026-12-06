@@ -160,10 +160,7 @@ func (s *Server) handleUpdateIssue(w http.ResponseWriter, r *http.Request) {
 		p.SetAssignee = true
 		p.AssigneeID = strPtr(*req.AssigneeId)
 	}
-	if req.ParentKey != nil {
-		p.SetParent = true
-		p.ParentKey = strPtr(*req.ParentKey)
-	}
+	p.SetParentKey(req.ParentKey)
 	if req.LabelIds != nil || req.LabelNames != nil {
 		p.ReplaceLabels = true
 		p.LabelIDs = req.LabelIds
