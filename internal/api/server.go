@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -302,8 +303,8 @@ func (s *Server) Handler() http.Handler {
 	return requestID(s.auth.Middleware(mux))
 }
 
-// serveStatic serves files from the build dir, falling back to index.html so
-// client-side routes resolve (SPA). API/MCP paths never reach here.
+// serveStatic serves files from the build dir and falls back to index.html
+// for SPA navigation.
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/mcp") {
 		writeErr(w, http.StatusNotFound, "not found")
@@ -327,6 +328,17 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, full)
 		return
 	}
+	asset := clean == "/_app" || strings.HasPrefix(clean, "/_app/") ||
+		strings.HasPrefix(clean, "/.well-known/") || filepath.Ext(clean) != ""
+	if asset {
+		log.Printf("api: static asset not found: %q", r.URL.Path)
+	}
+	if asset || !acceptsHTML(r.Header.Values("Accept")) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("not found"))
+		return
+	}
 	index := filepath.Join(s.staticDir, "index.html")
 	if _, err := os.Stat(index); err == nil {
 		w.Header().Set("Cache-Control", "no-cache")
@@ -338,6 +350,18 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		"service": "donewhen",
 		"note":    "frontend not built; run the web build. API is under /api",
 	})
+}
+
+func acceptsHTML(accept []string) bool {
+	for _, value := range accept {
+		for mediaRange := range strings.SplitSeq(value, ",") {
+			mediaType, _, _ := strings.Cut(mediaRange, ";")
+			if strings.EqualFold(strings.TrimSpace(mediaType), "text/html") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
