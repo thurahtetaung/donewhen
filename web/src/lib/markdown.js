@@ -38,61 +38,36 @@ async function getMermaid() {
 
 marked.setOptions({ gfm: true, breaks: true });
 
-// walk calls visit(token, inLink) for every token, a parent before its
-// children, including table cells and list items. inLink is true inside a
-// link, so text there can stay plain and links never nest. It is marked's
-// walkTokens without the cost: marked's own walk gathers results with
-// concat, which takes time growing with the square of the token count.
-function walk(tokens, visit, inLink = false) {
-	for (const token of tokens) {
-		visit(token, inLink);
-		const childInLink = inLink || token.type === 'link';
-		if (token.type === 'table') {
-			for (const cell of token.header) walk(cell.tokens, visit, childInLink);
-			for (const row of token.rows) for (const cell of row) walk(cell.tokens, visit, childInLink);
-		} else if (token.type === 'list') {
-			walk(token.items, visit, childInLink);
-		} else if (token.tokens) {
-			walk(token.tokens, visit, childInLink);
-		}
-	}
-}
-
 // linkIssueKeys links ticket keys typed in text (DW-12) to their issue page.
 // It runs on marked's tokens after the whole text is parsed, so emphasis,
 // code, links, autolinks and e-mail addresses are already their own tokens:
 // only plain text is searched, with the rule in issuekeys.js. Text inside a
 // link stays plain so links never nest.
-function linkIssueKeys(token, inLink, prefix) {
-	// Inline text has no child tokens; its text is already escaped HTML.
-	if (token.type !== 'text' || token.tokens || inLink) return;
-	const parts = splitIssueKeys(token.text, prefix);
-	if (!parts.some((p) => p.kind === 'key')) return;
-	token.text = parts
-		.map((p) =>
-			p.kind === 'key'
-				? `<a class="issue-key" href="/issue/${encodeURIComponent(p.text)}">${p.text}</a>`
-				: p.text
-		)
-		.join('');
+function linkIssueKeys(prefix) {
+	return (token) => {
+		if (token.type === 'link') return markInLink(token.tokens);
+		// Inline text has no child tokens; its text is already escaped HTML.
+		if (token.type !== 'text' || token.tokens || token.inLink) return;
+		const parts = splitIssueKeys(token.text, prefix);
+		if (!parts.some((p) => p.kind === 'key')) return;
+		token.text = parts
+			.map((p) =>
+				p.kind === 'key'
+					? `<a class="issue-key" href="/issue/${encodeURIComponent(p.text)}">${p.text}</a>`
+					: p.text
+			)
+			.join('');
+	};
 }
 
-// escapeRawText escapes text that marked left as raw HTML. After an inline
-// <kbd>, <pre>, <code> or <script> tag marked passes the following text
-// through unescaped, meant for HTML that is allowed to run. Here raw HTML is
-// shown as text (renderer.html below), so that text needs escaping too, or an
-// unfinished tag in it (<img src=x onerror=...) would become an element.
-// Escaped text differs from its source whenever there was something to
-// escape, so text equal to its source is either raw or safe as it is, and
-// escaping it changes only the raw kind. Entities such as &amp; stay as they
-// are, as marked keeps them in all other text.
-function escapeRawText(token) {
-	if (token.type !== 'text' || token.tokens || token.text !== token.raw) return;
-	token.text = token.text.replace(/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, (c) => TEXT_ESCAPES[c]);
+// markInLink flags every token inside a link. The walk visits a link before
+// its children, so the flag is set by the time their text is reached.
+function markInLink(tokens) {
+	for (const t of tokens || []) {
+		t.inLink = true;
+		markInLink(t.tokens);
+	}
 }
-
-// marked's own escapes for text.
-const TEXT_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 // renderMarkdown returns HTML with mermaid blocks left as <pre data-mermaid>
 // placeholders that renderMermaid() then upgrades to SVG. Keys with keyPrefix
@@ -129,14 +104,7 @@ export function renderMarkdown(src, keyPrefix = '') {
 		}
 		return String(origLink(...args)).replace(/^<a /, `<a rel="${LINK_REL}" `);
 	};
-	// What marked.parse does, with our own walk between lexer and parser.
-	const options = { ...marked.defaults, renderer };
-	const tokens = marked.lexer(src, options);
-	walk(tokens, (token, inLink) => {
-		escapeRawText(token);
-		if (prefix) linkIssueKeys(token, inLink, prefix);
-	});
-	return marked.parser(tokens, options);
+	return marked.parse(src, prefix ? { renderer, walkTokens: linkIssueKeys(prefix) } : { renderer });
 }
 
 function escapeHtml(s) {

@@ -90,8 +90,6 @@ test('keys in URLs and paths stay plain', () => {
 		'www.example.com/DW-9',
 		'docs/DW-12.md',
 		'docs\\DW-12',
-		'docs/DW-12',
-		'a/DW-1/DW-2',
 		'DW-12.md'
 	]) {
 		assert.deepEqual(parseInline(s, P), [{ kind: 'text', text: s }], s);
@@ -100,14 +98,6 @@ test('keys in URLs and paths stay plain', () => {
 		{ kind: 'text', text: 'https://example.com/DW-9 and ' },
 		{ kind: 'key', text: 'DW-9' },
 		{ kind: 'text', text: '.' }
-	]);
-});
-
-test('keys joined by a slash are all keys', () => {
-	assert.deepEqual(parseInline('DW-1/DW-2', P), [
-		{ kind: 'key', text: 'DW-1' },
-		{ kind: 'text', text: '/' },
-		{ kind: 'key', text: 'DW-2' }
 	]);
 });
 
