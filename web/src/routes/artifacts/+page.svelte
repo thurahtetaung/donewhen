@@ -10,7 +10,7 @@
 	import { showToast, onLive, quickCapture } from '$lib/ui.js';
 	import Markdown from '$components/Markdown.svelte';
 	import LabelPill from '$components/LabelPill.svelte';
-	import { rel } from '$lib/format.js';
+	import { actorInitial, actorLabel, rel } from '$lib/format.js';
 	import { checkMermaid, mermaidBlocks } from '$lib/markdown.js';
 
 	const TYPES = {
@@ -334,7 +334,7 @@
 					{#if sel}
 						<h1 class="rtitle">{sel.title}</h1>
 						<div class="rmeta">
-							{#if sel.author === 'ai'}<span class="ai">✦ Written by {$aiName}</span>{:else}<span>Written by you</span>{/if}
+							<span class:ai={sel.author === 'ai'}>Written by {actorLabel(sel, $aiName)}</span>
 							{#if attachOf(sel) && attachOf(sel).kind === 'issue' && attachOf(sel).issue}
 								<span class="sep">·</span>
 								<span>Attached to <a class="lnk mono" href={`/issue/${attachOf(sel).issue.key}`} onclick={(e) => openPeek(e, attachOf(sel).issue.key)}>{attachOf(sel).issue.key}</a></span>
@@ -476,7 +476,7 @@
 					{/each}
 				</div>
 				<span class="sp1"></span>
-				<button class="tchip" class:on={aiOnly} onclick={() => (aiOnly = !aiOnly)}>✦ {$aiName} only</button>
+				<button class="tchip" class:on={aiOnly} onclick={() => (aiOnly = !aiOnly)}>Automated only</button>
 			</div>
 
 			{#if loading && !docs.length}
@@ -506,11 +506,14 @@
 						<button class="drow" onclick={() => open(d)}>
 							<span class="d-top">
 								<span class="d-ic" style:color={typeMeta(d.type).color}>{typeMeta(d.type).icon}</span>
-								<span class="d-title">{d.title || 'Untitled'}{#if d.author === 'ai'}<span class="ai">✦</span>{/if}</span>
+								<span class="d-title">{d.title || 'Untitled'}</span>
 							</span>
 							<span class="d-key">{key || '—'}</span>
 							<span class="d-epic" class:d-dash={!epic}>{#if epic}<span class="ic">{epic.icon}</span>{epic.label}{:else}—{/if}</span>
-							<span class="d-auth"><span class="av" class:ai={d.author === 'ai'}>{d.author === 'ai' ? $aiName.charAt(0).toUpperCase() : 'Y'}</span>{d.author === 'ai' ? $aiName : 'You'}</span>
+							<span class="d-auth" title={actorLabel(d, $aiName, { human: 'You' })}>
+								<span class="av" class:ai={d.author === 'ai'}>{actorInitial(d, $aiName)}</span>
+								{actorLabel(d, $aiName, { compact: true, human: 'You' })}
+							</span>
 							<span class="d-time">{rel(d.updatedAt)}</span>
 							<span class="d-msub">
 								{#if key}<span class="mono">{key}</span><span class="sep">·</span>{:else if epic}<span class="ic">{epic.icon}</span>{epic.label}<span class="sep">·</span>{/if}
@@ -581,7 +584,6 @@
 	.d-top { display: contents; }
 	.d-ic { font-size: var(--t-base); }
 	.d-title { font-family: var(--font); font-weight: 500; font-size: var(--t-base); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; }
-	.d-title .ai { color: var(--accent); font-size: var(--t-xs); flex: none; }
 	.d-key { font-family: var(--mono); font-size: var(--t-sm); color: var(--ink-3); }
 	.d-epic { display: flex; align-items: center; gap: 6px; font-size: var(--t-sm); color: var(--ink-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 	.d-epic .ic { color: var(--ink-3); flex: none; }

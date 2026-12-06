@@ -14,8 +14,15 @@ func TestBuildNamesTheAIActor(t *testing.T) {
 	to := &models.WorkflowState{Name: "In Review"}
 
 	p, ok := n.build(events.Event{Type: events.IssueStateChanged, Actor: "ai", Issue: is, To: to}, "Claude")
-	if !ok || !strings.Contains(p.Body, "moved by Claude") {
-		t.Fatalf("ai move: ok=%v body=%q", ok, p.Body)
+	if !ok || p.Title != "Claude moved PP-1 to In Review" {
+		t.Fatalf("fallback move: ok=%v title=%q", ok, p.Title)
+	}
+	name, detail := "dev-server-hoardr", "codex"
+	p, ok = n.build(events.Event{Type: events.IssueStateChanged, Actor: "ai", Issue: is, To: to,
+		ActorSnapshot: models.ActorSnapshot{ActorName: &name, ActorDetail: &detail},
+	}, "Clanker")
+	if !ok || p.Title != "dev-server-hoardr moved PP-1 to In Review" || p.Body != is.Title {
+		t.Fatalf("named move: ok=%v title=%q body=%q", ok, p.Title, p.Body)
 	}
 	p, _ = n.build(events.Event{Type: events.IssueStateChanged, Actor: "human", Issue: is, To: to}, "Claude")
 	if !strings.Contains(p.Body, "moved by you") {

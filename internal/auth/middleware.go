@@ -16,10 +16,11 @@ const (
 	// TokenPrefix starts every newly minted API token. Tokens minted before the
 	// rename start with "raenil_" and keep working: lookup is by hash, never by
 	// prefix.
-	TokenPrefix   = "donewhen_"
-	SessionCookie = "donewhen_session"
-	CSRFCookie    = "donewhen_csrf"
-	CSRFHeader    = "X-CSRF-Token"
+	TokenPrefix       = "donewhen_"
+	SessionCookie     = "donewhen_session"
+	CSRFCookie        = "donewhen_csrf"
+	CSRFHeader        = "X-CSRF-Token"
+	ActorDetailHeader = "X-DoneWhen-Agent"
 	// WorkspaceHeader names the workspace a request acts on, by id, slug or key
 	// prefix. The ?workspace= query parameter is accepted as an alternative for
 	// EventSource, which cannot set headers.
@@ -69,11 +70,18 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 			tok := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
 			if tok != "" {
-				if u, pin, err := m.Store.LookupAPIToken(ctx, HashToken(tok)); err == nil {
+				if u, token, err := m.Store.LookupAPIToken(ctx, HashToken(tok)); err == nil {
 					ctx = context.WithValue(ctx, userKey, u)
 					ctx = context.WithValue(ctx, actorKey, ActorAI)
-					if pin != nil {
-						ctx = context.WithValue(ctx, tokenPinKey, *pin)
+					if name := strings.TrimSpace(token.Name); name != "" {
+						ctx = store.WithActorSnapshot(ctx, models.ActorSnapshot{ActorName: &name})
+					}
+					switch r.Method {
+					case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+						ctx = store.WithActorDetail(ctx, r.Header.Get(ActorDetailHeader))
+					}
+					if token.WorkspaceID != nil {
+						ctx = context.WithValue(ctx, tokenPinKey, *token.WorkspaceID)
 					}
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
@@ -86,6 +94,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			if u, err := m.Store.LookupSession(ctx, c.Value); err == nil {
 				ctx = context.WithValue(ctx, userKey, u)
 				ctx = context.WithValue(ctx, actorKey, ActorHuman)
+				ctx = store.WithActorSnapshot(ctx, models.ActorSnapshot{ActorName: &u.Email})
 			}
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -99,21 +99,23 @@ type documentRow struct {
 	InitiativeID *string  `json:"initiativeId,omitempty"`
 	Labels       []string `json:"labels,omitempty"`
 	Updated      string   `json:"updated"`
+	models.ActorSnapshot
 }
 
 func documentRows(docs []models.Document) []documentRow {
 	out := make([]documentRow, len(docs))
 	for i, d := range docs {
 		out[i] = documentRow{
-			ID:           d.ID,
-			Title:        d.Title,
-			Type:         d.Type,
-			Author:       d.Author,
-			IssueID:      d.IssueID,
-			ProjectID:    d.ProjectID,
-			InitiativeID: d.InitiativeID,
-			Labels:       labelNames(d.Labels),
-			Updated:      d.UpdatedAt.Format(dateOnly),
+			ID:            d.ID,
+			Title:         d.Title,
+			Type:          d.Type,
+			Author:        d.Author,
+			IssueID:       d.IssueID,
+			ProjectID:     d.ProjectID,
+			InitiativeID:  d.InitiativeID,
+			Labels:        labelNames(d.Labels),
+			Updated:       d.UpdatedAt.Format(dateOnly),
+			ActorSnapshot: d.ActorSnapshot,
 		}
 	}
 	return out

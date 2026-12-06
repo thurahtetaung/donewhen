@@ -7,6 +7,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api.js';
 	import { states, aiName, loadBlockLinks } from '$lib/store.js';
+	import { actorInitial, actorLabel } from '$lib/format.js';
 	import { openIssue, showToast, onLive } from '$lib/ui.js';
 	import { rel } from '$lib/format.js';
 	import PageHeader from '$components/PageHeader.svelte';
@@ -152,9 +153,9 @@
 						<StateIcon category={st?.category} color={st?.color} size={13} />
 						<span class="k">{i.key}</span>
 						<span class="t">{i.title}</span>
-						<span class="age" title={new Date(i.since).toLocaleString()}>blocked {rel(i.since)} by {i.actor === 'ai' ? $aiName : 'you'}</span>
+						<span class="age" title={new Date(i.since).toLocaleString()}>blocked {rel(i.since)} by {actorLabel(i, $aiName)}</span>
 					</div>
-					<div class="breason"><span class="av">{i.actor === 'ai' ? 'C' : 'Y'}</span><p>{excerpt(i.reason)}</p></div>
+					<div class="breason"><span class="av">{actorInitial(i, $aiName)}</span><p>{excerpt(i.reason)}</p></div>
 					<div class="bfoot">
 						{#if i.waitingOn.length}
 							<span class="wl">Waiting on</span>

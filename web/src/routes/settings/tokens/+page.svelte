@@ -11,6 +11,9 @@
 	let creating = $state(false);
 	let secret = $state('');
 	let confirmId = $state('');
+	let renameId = $state('');
+	let renameName = $state('');
+	let renaming = $state(false);
 
 	async function load() {
 		loading = true;
@@ -47,6 +50,28 @@
 		else showToast('Could not copy — select and copy manually.', 'error');
 	}
 
+	function startRename(token) {
+		confirmId = '';
+		renameId = token.id;
+		renameName = token.name;
+	}
+
+	async function renameToken(e) {
+		e.preventDefault();
+		if (renaming || !renameName.trim()) return;
+		renaming = true;
+		try {
+			const updated = await api.renameToken(renameId, renameName.trim());
+			tokens = tokens.map((token) => token.id === updated.id ? updated : token);
+			renameId = '';
+			showToast('Token renamed');
+		} catch (e) {
+			showToast('Could not rename token: ' + (e?.message || e), 'error');
+		} finally {
+			renaming = false;
+		}
+	}
+
 	// Code review: revoke had no confirmation and no try/catch. Two clicks
 	// (arm, then confirm), and feedback either way.
 	async function delToken(id) {
@@ -77,7 +102,7 @@
 	<section class="settings-panel">
 		<div class="settings-panel-h">Create a token</div>
 		<div class="settings-inline">
-			<input class="input" style="width:200px" placeholder="token name (e.g. claude)" bind:value={name} />
+			<input class="input" style="width:200px" aria-label="Token name" placeholder="Token name" bind:value={name} />
 			<select class="select" style="width:170px" bind:value={wsPin}>
 				<option value="">All workspaces</option>
 				{#each $workspaces as w (w.id)}
@@ -109,11 +134,19 @@
 			{#each tokens as t (t.id)}
 				<div class="settings-row">
 					<div>
-						<div>{t.name}</div>
+						{#if renameId === t.id}
+							<form class="settings-inline" onsubmit={renameToken}>
+								<input class="input" aria-label="New token name" bind:value={renameName} disabled={renaming} required />
+								<button class="btn primary settings-btn-sm" type="submit" disabled={renaming || !renameName.trim()}>Save</button>
+								<button class="btn ghost settings-btn-sm" type="button" onclick={() => (renameId = '')} disabled={renaming}>Cancel</button>
+							</form>
+						{:else}
+							<div>{t.name}</div>
+						{/if}
 						<div class="settings-hint settings-mono">
 							{t.workspaceName || 'all workspaces'} · created {new Date(t.createdAt).toLocaleDateString()}
 							{#if t.lastUsedAt}
-								· last used {new Date(t.lastUsedAt).toLocaleDateString()}
+								· last used <time datetime={t.lastUsedAt}>{new Date(t.lastUsedAt).toLocaleString()}</time>
 							{:else}
 								· never used
 							{/if}
@@ -125,8 +158,11 @@
 							<button class="btn danger settings-btn-sm" onclick={() => delToken(t.id)}>Confirm</button>
 							<button class="btn ghost settings-btn-sm" onclick={() => (confirmId = '')}>Cancel</button>
 						</span>
-					{:else}
-						<button class="btn ghost settings-btn-sm" onclick={() => delToken(t.id)}>Revoke</button>
+					{:else if renameId !== t.id}
+						<div class="settings-inline">
+							<button class="btn ghost settings-btn-sm" onclick={() => startRename(t)} disabled={renaming}>Rename</button>
+							<button class="btn ghost settings-btn-sm" onclick={() => delToken(t.id)}>Revoke</button>
+						</div>
 					{/if}
 				</div>
 			{:else}

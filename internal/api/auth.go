@@ -319,6 +319,22 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"token": t, "secret": plaintext})
 }
 
+func (s *Server) handleRenameToken(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	token, err := s.store.RenameAPIToken(r.Context(), u.ID, r.PathValue("id"), body.Name)
+	if handleStoreErr(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, token)
+}
+
 func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	if handleStoreErr(w, s.store.DeleteAPIToken(r.Context(), u.ID, r.PathValue("id"))) {

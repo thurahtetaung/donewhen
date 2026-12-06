@@ -9,7 +9,7 @@
 	import { gateFailure, gateSummary } from '$lib/gate.js';
 	import { aiName, projects, states } from '$lib/store.js';
 	import { onLive, showToast, blockedReasonFor } from '$lib/ui.js';
-	import { rel, activityVerb } from '$lib/format.js';
+	import { actorLabel, rel, activityVerb } from '$lib/format.js';
 	import StateIcon from './StateIcon.svelte';
 	import StatusMenu from './StatusMenu.svelte';
 	import PriorityMenu from './PriorityMenu.svelte';
@@ -171,7 +171,7 @@
 				<ul class="acts">
 					{#each recent as a (a.id)}
 						<li>
-							<span class="who" class:ai={a.actor === 'ai'}>{a.actor === 'ai' ? `✦ ${$aiName}` : 'You'}</span>
+							<span class="who" class:ai={a.actor === 'ai'}>{actorLabel(a, $aiName, { compact: true, human: 'You' })}</span>
 							<span class="av">{activityVerb(a)}</span>
 							<span class="when">{rel(a.createdAt)}</span>
 						</li>

@@ -125,9 +125,11 @@ type Issue struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 	// Board-card summaries, so the list needs no per-issue follow-up requests.
-	CriteriaDone  int    `json:"criteriaDone"`
-	CriteriaTotal int    `json:"criteriaTotal"`
-	LastActor     string `json:"lastActor"` // human | ai | "" (no activity)
+	CriteriaDone    int     `json:"criteriaDone"`
+	CriteriaTotal   int     `json:"criteriaTotal"`
+	LastActor       string  `json:"lastActor"` // human | ai | "" (no activity)
+	LastActorName   *string `json:"lastActorName"`
+	LastActorDetail *string `json:"lastActorDetail"`
 }
 
 // InboxItem is a "needs review" entry — an issue the AI moved to In Review —
@@ -136,6 +138,7 @@ type InboxItem struct {
 	Issue
 	CommitCount     int        `json:"commitCount"`
 	EnteredReviewAt *time.Time `json:"enteredReviewAt"` // when the AI moved it to In Review
+	ActorSnapshot
 }
 
 // BlockedItem is a Blocked issue with why it is blocked, for the Blocked page.
@@ -145,6 +148,7 @@ type BlockedItem struct {
 	Since     time.Time `json:"since"`     // when it last moved into Blocked
 	Actor     string    `json:"actor"`     // human | ai: who moved it there
 	WaitingOn []string  `json:"waitingOn"` // keys of "blocked by" issues not yet Done
+	ActorSnapshot
 }
 
 // IssueCommit links an issue to a commit that implemented it (the record of how).
@@ -187,6 +191,11 @@ type Criterion struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+type ActorSnapshot struct {
+	ActorName   *string `json:"actorName"`
+	ActorDetail *string `json:"actorDetail"`
+}
+
 type Comment struct {
 	ID        string    `json:"id"`
 	IssueID   string    `json:"issueId"`
@@ -194,6 +203,7 @@ type Comment struct {
 	Actor     string    `json:"actor"` // human | ai
 	Kind      string    `json:"kind"`  // comment | blocked_reason
 	CreatedAt time.Time `json:"createdAt"`
+	ActorSnapshot
 }
 
 type Document struct {
@@ -208,6 +218,7 @@ type Document struct {
 	Labels       []Label   `json:"labels"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
+	ActorSnapshot
 }
 
 type PushSubscription struct {
@@ -231,4 +242,5 @@ type Activity struct {
 	ToVal      string    `json:"to,omitempty"`
 	Detail     string    `json:"detail,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
+	ActorSnapshot
 }

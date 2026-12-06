@@ -21,7 +21,7 @@ import (
 
 // callTool runs one tools/call through the real bearer + auth middleware and
 // stateless streamable HTTP transport, returning (isError, text).
-func callTool(t *testing.T, h http.Handler, token, name string, args map[string]any) (bool, string) {
+func callTool(t *testing.T, h http.Handler, token, name string, args map[string]any, options ...func(*http.Request)) (bool, string) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -31,6 +31,9 @@ func callTool(t *testing.T, h http.Handler, token, name string, args map[string]
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	r.Header.Set("Authorization", "Bearer "+token)
+	for _, option := range options {
+		option(r)
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
 	var resp struct {
@@ -99,7 +102,7 @@ func TestMCPLinkURLsAreHTTPOnly(t *testing.T) {
 	cfg := config.Config{}
 	d := &deps{store: st, cfg: cfg, mgr: auth.NewManager(st, false)}
 	srv := server.NewStreamableHTTPServer(buildServer(d), server.WithStateLess(true))
-	h := d.mgr.Middleware(requireBearer(st, srv))
+	h := d.mgr.Middleware(requireBearer(srv))
 
 	for _, bad := range []string{"javascript:alert(1)", "data:text/html,x", "file:///etc/passwd"} {
 		isErr, text := callTool(t, h, token, "set_issue_dev", map[string]any{"issue": is.Key, "prUrl": bad})

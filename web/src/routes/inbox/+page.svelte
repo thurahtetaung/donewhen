@@ -108,15 +108,14 @@
 		const list = (await api.issues({ state: blockedState.id })) || [];
 		blockedList = await Promise.all(
 			list.map(async (is) => {
-				let reason = '';
+				let last = null;
 				try {
 					const cs = (await api.comments(is.id)) || [];
-					const last = cs.length ? cs[cs.length - 1] : null;
-					if (last) reason = excerptPlain(last.bodyMd, 220);
+					last = cs.at(-1) ?? null;
 				} catch {
 					/* leave reason blank — the card shows a fallback line */
 				}
-				return { ...is, reason };
+				return { ...is, reasonComment: last, reason: excerptPlain(last?.bodyMd, 220) };
 			})
 		);
 	}
@@ -330,7 +329,7 @@
 				<div class="pagehead">
 					<span class="eyebrow">DoneWhen · Inbox</span>
 					<h1 class="page-title">Inbox</h1>
-					<span class="sub faint">What {$aiName} did while you were away</span>
+					<span class="sub faint">What changed while you were away</span>
 				</div>
 
 				{#if loading}
@@ -383,7 +382,7 @@
 							{/each}
 						</div>
 					{:else}
-						<div class="empty faint">Nothing waiting. {$aiName} hasn't moved anything to review yet.</div>
+						<div class="empty faint">Nothing waiting for review.</div>
 					{/if}
 
 					<div class="sec-head">Blocked — needs you<span class="count">{blockedList.length}</span></div>
@@ -415,9 +414,9 @@
 						<span class="grp"><span class="kbd">b</span>bounce</span>
 					</div>
 				</div>
-				<aside class="ib-side" aria-label="Recent {$aiName} activity">
+				<aside class="ib-side" aria-label="Recent activity">
 					<div class="sec-head">
-						Recent {$aiName} activity
+						Recent activity
 						{#if newActivityCount}<span class="count new">{newActivityCount} new</span>{/if}
 					</div>
 					<InboxActivityList items={recent} {seenAt} aiName={$aiName} />

@@ -2,7 +2,7 @@
 	// The Inbox's own "Recent AI activity" rows. Not ActivityFeed.svelte (owned
 	// by the issue-page agent) — this one needs the "new since last visit"
 	// split + divider the design calls for, which ActivityFeed doesn't do.
-	import { rel } from '$lib/format.js';
+	import { actorLabel, rel } from '$lib/format.js';
 	import { goto } from '$app/navigation';
 	import {
 		Plus,
@@ -25,6 +25,7 @@
 		title_changed: Type,
 		commented: MessageSquare,
 		artifact_written: FileText,
+		artifact_updated: FileText,
 		deleted: Trash2
 	};
 
@@ -44,6 +45,8 @@
 				return `commented: ${a.detail}`;
 			case 'artifact_written':
 				return `wrote a document “${a.detail}”`;
+			case 'artifact_updated':
+				return `updated a document “${a.detail}”`;
 			case 'epic_archived':
 				return a.detail ? `archived epic “${a.detail}”` : 'archived an epic';
 			case 'epic_unarchived':
@@ -71,7 +74,7 @@
 					{#if a.issueKey}
 						<button class="act-key" onclick={() => goto('/issue/' + a.issueKey)}>{a.issueKey}</button>
 					{/if}
-					<span class="act-actor">✦ {aiName}</span>
+					<span class="act-actor">✦ {actorLabel(a, aiName)}</span>
 					<span class="act-verb">{verb(a)}</span>
 				</div>
 				{#if a.issueTitle}<span class="act-sub">{a.issueTitle}</span>{/if}
@@ -91,7 +94,7 @@
 					{#if a.issueKey}
 						<button class="act-key" onclick={() => goto('/issue/' + a.issueKey)}>{a.issueKey}</button>
 					{/if}
-					<span class="act-actor">✦ {aiName}</span>
+					<span class="act-actor">✦ {actorLabel(a, aiName)}</span>
 					<span class="act-verb">{verb(a)}</span>
 				</div>
 				{#if a.issueTitle}<span class="act-sub">{a.issueTitle}</span>{/if}
@@ -100,7 +103,7 @@
 		</div>
 	{/each}
 	{#if !items.length}
-		<div class="act-empty faint">No {aiName} activity yet.</div>
+		<div class="act-empty faint">No recent activity.</div>
 	{/if}
 </div>
 

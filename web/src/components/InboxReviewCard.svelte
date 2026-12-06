@@ -4,7 +4,7 @@
 	// (→ Done) is gated on every done-when criterion being ticked; Bounce
 	// (→ In Progress) always works, with an optional reason that becomes a
 	// comment only when non-empty.
-	import { rel } from '$lib/format.js';
+	import { actorLabel, rel } from '$lib/format.js';
 	import { safeHref } from '$lib/url.js';
 	import Tick from './Tick.svelte';
 
@@ -80,7 +80,7 @@
 			<a class="pr-link" href={safeHref(item.prUrl)} target="_blank" rel="noopener noreferrer">PR ↗</a>
 		{/if}
 		<span class="dot2">·</span>
-		<span>by <span class="actor-ai">✦ {aiName}</span></span>
+		<span>by <span class="actor-ai">✦ {actorLabel({ ...item, actor: 'ai' }, aiName)}</span></span>
 	</div>
 
 	{#if expanded}

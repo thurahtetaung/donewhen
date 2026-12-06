@@ -41,6 +41,10 @@ func wsArg() mcp.ToolOption {
 		mcp.Description("Workspace slug, id or key prefix (e.g. 'acme'). Optional — reads span all your workspaces and writes infer it from the issue/epic you name. Needed only when creating something with no parent."))
 }
 
+func actorDetailArg() mcp.ToolOption {
+	return mcp.WithString("agent", mcp.Description("Optional model label for this write, up to 32 characters of plain text."))
+}
+
 // caller returns the account behind this tool call. The stdio transport carries
 // no HTTP auth, so it falls back to the account that owns the installation.
 func (d *deps) caller(ctx context.Context) (models.User, error) {
@@ -243,7 +247,15 @@ func buildServer(d *deps) *server.MCPServer {
 func NewHandler(svc *service.Service, st *store.Store, cfg config.Config) http.Handler {
 	d := &deps{svc: svc, store: st, cfg: cfg, mgr: auth.NewManager(st, cfg.SecureCookies())}
 	httpSrv := server.NewStreamableHTTPServer(buildServer(d))
-	return requireBearer(st, httpSrv)
+	handler := requireBearer(httpSrv)
+	withAuth := d.mgr.Middleware(handler)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth.IsBearer(r.Context()) {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		withAuth.ServeHTTP(w, r)
+	})
 }
 
 // ServeStdio runs the MCP server over stdio (local fallback transport).
@@ -253,20 +265,17 @@ func ServeStdio(svc *service.Service, st *store.Store, cfg config.Config) error 
 }
 
 // requireBearer rejects MCP requests lacking a valid API token.
-func requireBearer(st *store.Store, next http.Handler) http.Handler {
+func requireBearer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := r.Header.Get("Authorization")
 		if !strings.HasPrefix(h, "Bearer ") {
 			http.Error(w, `{"error":"missing bearer token"}`, http.StatusUnauthorized)
 			return
 		}
-		tok := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
-		if _, _, err := st.LookupAPIToken(r.Context(), auth.HashToken(tok)); err != nil {
+		if !auth.IsBearer(r.Context()) {
 			http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
 			return
 		}
-		// auth.Middleware has already put the user and any workspace pin on the
-		// context; tools read them through d.ws.
 		next.ServeHTTP(w, r)
 	})
 }
@@ -466,6 +475,7 @@ func (d *deps) register(s *server.MCPServer) {
 		mcp.WithString("parent", mcp.Description("Parent issue key (e.g. DW-12) — makes this issue its sub-issue. Pass an empty string to remove the parent; omit 'parent' to leave it unchanged.")),
 		mcp.WithArray("blockedBy", mcp.Description("Keys of the tickets this one waits on (blocked by); replaces the list."),
 			mcp.Items(map[string]any{"type": "string"})),
+		actorDetailArg(),
 		wsArg(),
 	), d.handleSaveIssue)
 
@@ -632,6 +642,7 @@ func (d *deps) handleSaveIssue(ctx context.Context, req mcp.CallToolRequest) (*m
 	if err != nil {
 		return toolErr(err), nil
 	}
+	ctx = store.WithActorDetail(ctx, req.GetString("agent", ""))
 
 	if id == "" {
 		// create

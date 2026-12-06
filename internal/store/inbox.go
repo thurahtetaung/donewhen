@@ -9,34 +9,23 @@ import (
 	"github.com/johnreginald/donewhen/internal/models"
 )
 
-// scanInboxRow scans issueCols followed by the two inbox extras
-// (commit_count, entered_review_at).
-func scanInboxRow(row pgx.Row) (models.Issue, int, *time.Time, error) {
-	var is models.Issue
-	var commitCount int
-	var enteredAt *time.Time
-	// issueDest keeps this in step with issueCols; only the extras are local.
-	err := row.Scan(append(issueDest(&is), &commitCount, &enteredAt)...)
-	return is, commitCount, enteredAt, err
-}
-
 // InboxNeedsReview returns issues currently in "In Review" that the AI moved
 // there — the human's review queue. Newest-entered first.
 func (s *Store) InboxNeedsReview(ctx context.Context, wsID string) ([]models.InboxItem, error) {
 	q := `
 		SELECT ` + issueCols + `,
 			(SELECT count(*) FROM issue_commits ic WHERE ic.issue_id = i.id) AS commit_count,
-			(SELECT max(a.created_at) FROM activity a
-			   WHERE a.issue_id = i.id AND a.kind = 'state_changed'
-			     AND a.to_val = 'In Review' AND a.actor = 'ai') AS entered_review_at
-		FROM issues i
+			move.created_at, move.actor_name, move.actor_detail
+		` + issueFrom + `
+		JOIN LATERAL (
+			SELECT a.created_at, a.actor_name, a.actor_detail FROM activity a
+			WHERE a.issue_id = i.id AND a.workspace_id = i.workspace_id
+			  AND a.kind = 'state_changed' AND a.to_val = 'In Review' AND a.actor = 'ai'
+			ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+		) move ON true
 		WHERE i.workspace_id = $1
 		  AND i.state_id = (SELECT id FROM workflow_states WHERE name = 'In Review' AND workspace_id = $1)
-		  AND EXISTS (
-			SELECT 1 FROM activity a
-			WHERE a.issue_id = i.id AND a.kind = 'state_changed'
-			  AND a.to_val = 'In Review' AND a.actor = 'ai')
-		ORDER BY entered_review_at DESC NULLS LAST`
+		ORDER BY move.created_at DESC`
 	rows, err := s.pool.Query(ctx, q, wsID)
 	if err != nil {
 		return nil, err
@@ -46,12 +35,13 @@ func (s *Store) InboxNeedsReview(ctx context.Context, wsID string) ([]models.Inb
 	var items []models.InboxItem
 	var issues []models.Issue
 	for rows.Next() {
-		is, cc, entered, err := scanInboxRow(rows)
-		if err != nil {
+		var is models.Issue
+		var item models.InboxItem
+		if err := rows.Scan(append(issueDest(&is), &item.CommitCount, &item.EnteredReviewAt, &item.ActorName, &item.ActorDetail)...); err != nil {
 			return nil, err
 		}
 		issues = append(issues, is)
-		items = append(items, models.InboxItem{Issue: is, CommitCount: cc, EnteredReviewAt: entered})
+		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

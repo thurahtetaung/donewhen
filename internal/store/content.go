@@ -16,7 +16,7 @@ import (
 // workspace first, so a caller cannot read a conversation it cannot see.
 func (s *Store) ListComments(ctx context.Context, wsID, issueID string) ([]models.Comment, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.id, c.issue_id, c.body_md, c.actor, c.kind, c.created_at
+		SELECT c.id, c.issue_id, c.body_md, c.actor, c.kind, c.created_at, c.actor_name, c.actor_detail
 		FROM comments c JOIN issues i ON i.id = c.issue_id
 		WHERE c.issue_id=$1 AND i.workspace_id=$2
 		ORDER BY c.created_at`, issueID, wsID)
@@ -27,7 +27,7 @@ func (s *Store) ListComments(ctx context.Context, wsID, issueID string) ([]model
 	var out []models.Comment
 	for rows.Next() {
 		var c models.Comment
-		if err := rows.Scan(&c.ID, &c.IssueID, &c.BodyMD, &c.Actor, &c.Kind, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.IssueID, &c.BodyMD, &c.Actor, &c.Kind, &c.CreatedAt, &c.ActorName, &c.ActorDetail); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -40,15 +40,42 @@ func (s *Store) CreateComment(ctx context.Context, wsID, issueID, body, actor st
 		actor = "human"
 	}
 	var c models.Comment
-	err := s.pool.QueryRow(ctx,
-		`INSERT INTO comments (issue_id, body_md, actor)
-		 SELECT $1,$2,$3 FROM issues WHERE id=$1 AND workspace_id=$4
-		 RETURNING id, issue_id, body_md, actor, kind, created_at`,
-		issueID, body, actor, wsID).Scan(&c.ID, &c.IssueID, &c.BodyMD, &c.Actor, &c.Kind, &c.CreatedAt)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return c, err
+	}
+	defer tx.Rollback(ctx)
+	var key, title string
+	err = tx.QueryRow(ctx, `SELECT key, title FROM issues WHERE id=$1 AND workspace_id=$2 FOR KEY SHARE`,
+		issueID, wsID).Scan(&key, &title)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
 	}
-	return c, err
+	if err != nil {
+		return c, err
+	}
+	c.ActorSnapshot, err = snapshotActor(ctx, tx, wsID, actor)
+	if err != nil {
+		return c, err
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO comments (issue_id, body_md, actor, actor_name, actor_detail)
+		VALUES ($1,$2,$3,$4,$5) RETURNING id, issue_id, body_md, actor, kind, created_at`,
+		issueID, body, actor, c.ActorName, c.ActorDetail).Scan(&c.ID, &c.IssueID, &c.BodyMD, &c.Actor, &c.Kind, &c.CreatedAt)
+	if err != nil {
+		return c, err
+	}
+	excerpt := []rune(body)
+	if len(excerpt) > 100 {
+		excerpt = append(excerpt[:100], '…')
+	}
+	if err := insertActivity(ctx, tx, wsID, models.Activity{
+		IssueID: &c.IssueID, IssueKey: key, IssueTitle: title, Actor: c.Actor, ActorSnapshot: c.ActorSnapshot,
+		Kind: "commented", Detail: string(excerpt),
+	}); err != nil {
+		return c, err
+	}
+	return c, tx.Commit(ctx)
 }
 
 // ---- Documents ----
@@ -63,12 +90,12 @@ type DocFilter struct {
 	WorkspaceIDs []string
 }
 
-const docCols = `id, title, body_md, type, author, project_id, initiative_id, issue_id, created_at, updated_at`
+const docCols = `id, title, body_md, type, author, project_id, initiative_id, issue_id, created_at, updated_at, actor_name, actor_detail`
 
 func scanDocument(row pgx.Row) (models.Document, error) {
 	var d models.Document
 	err := row.Scan(&d.ID, &d.Title, &d.BodyMD, &d.Type, &d.Author, &d.ProjectID, &d.InitiativeID, &d.IssueID,
-		&d.CreatedAt, &d.UpdatedAt)
+		&d.CreatedAt, &d.UpdatedAt, &d.ActorName, &d.ActorDetail)
 	return d, err
 }
 
@@ -240,10 +267,14 @@ func (s *Store) CreateDocument(ctx context.Context, wsID string, d models.Docume
 	if err := s.checkDocRefsTx(ctx, tx, wsID, d.IssueID, d.ProjectID, d.InitiativeID); err != nil {
 		return d, err
 	}
+	d.ActorSnapshot, err = snapshotActor(ctx, tx, wsID, d.Author)
+	if err != nil {
+		return d, err
+	}
 	err = tx.QueryRow(ctx,
-		`INSERT INTO documents (workspace_id, title, body_md, type, author, project_id, initiative_id, issue_id)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at, updated_at`,
-		wsID, d.Title, d.BodyMD, d.Type, d.Author, nilIfEmpty(d.ProjectID), nilIfEmpty(d.InitiativeID), nilIfEmpty(d.IssueID)).
+		`INSERT INTO documents (workspace_id, title, body_md, type, author, project_id, initiative_id, issue_id, actor_name, actor_detail)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, created_at, updated_at`,
+		wsID, d.Title, d.BodyMD, d.Type, d.Author, nilIfEmpty(d.ProjectID), nilIfEmpty(d.InitiativeID), nilIfEmpty(d.IssueID), d.ActorName, d.ActorDetail).
 		Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		return d, err
@@ -259,7 +290,7 @@ func (s *Store) CreateDocument(ctx context.Context, wsID string, d models.Docume
 		}
 		if err := insertActivity(ctx, tx, wsID, models.Activity{
 			IssueID: d.IssueID, IssueKey: is.Key, IssueTitle: is.Title,
-			Actor: d.Author, Kind: "artifact_written", Detail: d.Title,
+			Actor: d.Author, ActorSnapshot: d.ActorSnapshot, Kind: "artifact_written", Detail: d.Title,
 		}); err != nil {
 			return d, err
 		}
@@ -289,6 +320,8 @@ type DocumentPatch struct {
 	ProjectID    *string
 	InitiativeID *string
 	Labels       DocLabels
+	Actor        string
+	ActorOut     *models.ActorSnapshot
 }
 
 // UpdateDocument applies a patch to one document: it loads the row under a
@@ -308,6 +341,7 @@ func (s *Store) UpdateDocument(ctx context.Context, wsID, id string, p DocumentP
 	if err != nil {
 		return d, err
 	}
+	previousIssueID := d.IssueID
 	if p.Title != nil {
 		d.Title = *p.Title
 	}
@@ -339,8 +373,34 @@ func (s *Store) UpdateDocument(ctx context.Context, wsID, id string, p DocumentP
 	if err := s.setDocLabelsTx(ctx, tx, wsID, id, p.Labels); err != nil {
 		return d, err
 	}
+	var snapshot models.ActorSnapshot
+	if p.Actor != "" {
+		snapshot, err = snapshotActor(ctx, tx, wsID, p.Actor)
+		if err != nil {
+			return d, err
+		}
+		activity := models.Activity{
+			IssueID: d.IssueID, Actor: p.Actor, ActorSnapshot: snapshot, Kind: "artifact_updated", Detail: d.Title,
+		}
+		if activity.IssueID == nil {
+			activity.IssueID = previousIssueID
+		}
+		if activity.IssueID != nil {
+			err := tx.QueryRow(ctx, `SELECT key, title FROM issues WHERE id=$1 AND workspace_id=$2`,
+				*activity.IssueID, wsID).Scan(&activity.IssueKey, &activity.IssueTitle)
+			if err != nil {
+				return d, err
+			}
+		}
+		if err := insertActivity(ctx, tx, wsID, activity); err != nil {
+			return d, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return d, err
+	}
+	if p.ActorOut != nil {
+		*p.ActorOut = snapshot
 	}
 	return s.GetDocument(ctx, wsID, id)
 }

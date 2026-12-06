@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -360,9 +359,9 @@ const MaxAINameLen = 24
 
 // ValidateAIName trims name and checks it is 1–MaxAINameLen characters.
 func ValidateAIName(name string) (string, error) {
-	n := strings.TrimSpace(name)
-	if l := utf8.RuneCountInString(n); l == 0 || l > MaxAINameLen {
-		return "", fmt.Errorf("%w: AI name must be 1–%d characters", ErrInvalid, MaxAINameLen)
+	n, ok := displayName(name, MaxAINameLen)
+	if !ok {
+		return "", invalid("display name must be 1–%d characters of plain text", MaxAINameLen)
 	}
 	return n, nil
 }

@@ -15,21 +15,28 @@ import (
 // the change and its row commit together or not at all. Anything that cannot be
 // written (the insert fails) rolls the change back and the caller gets the error.
 
-// execer is what a pool and a transaction have in common for writes.
-type execer interface {
+type activityWriter interface {
+	rowQuerier
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // insertActivity appends one timeline row through db (a pool or a transaction).
-func insertActivity(ctx context.Context, db execer, wsID string, a models.Activity) error {
+func insertActivity(ctx context.Context, db activityWriter, wsID string, a models.Activity) error {
 	actor := a.Actor
 	if actor == "" {
 		actor = "human"
 	}
+	if a.ActorName == nil {
+		snapshot, err := snapshotActor(ctx, db, wsID, actor)
+		if err != nil {
+			return err
+		}
+		a.ActorSnapshot = snapshot
+	}
 	_, err := db.Exec(ctx, `
-		INSERT INTO activity (workspace_id, issue_id, issue_key, issue_title, actor, kind, field, from_val, to_val, detail)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		wsID, a.IssueID, a.IssueKey, a.IssueTitle, actor, a.Kind, a.Field, a.FromVal, a.ToVal, a.Detail)
+		INSERT INTO activity (workspace_id, issue_id, issue_key, issue_title, actor, kind, field, from_val, to_val, detail, actor_name, actor_detail)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		wsID, a.IssueID, a.IssueKey, a.IssueTitle, actor, a.Kind, a.Field, a.FromVal, a.ToVal, a.Detail, a.ActorName, a.ActorDetail)
 	return err
 }
 

@@ -7,7 +7,7 @@
 	import { onMount, tick } from 'svelte';
 	import { api } from '$lib/api.js';
 	import { onLive, showToast } from '$lib/ui.js';
-	import { rel, activityVerb as verb } from '$lib/format.js';
+	import { actorInitial, actorLabel, rel, activityVerb as verb } from '$lib/format.js';
 	import Markdown from '$components/Markdown.svelte';
 	import { Plus, CircleDot, SignalHigh, Box, Type, FileText, Trash2 } from '@lucide/svelte';
 
@@ -26,6 +26,7 @@
 		epic_changed: Box,
 		title_changed: Type,
 		artifact_written: FileText,
+		artifact_updated: FileText,
 		deleted: Trash2
 	};
 
@@ -139,10 +140,10 @@
 		{#each shown as e (e.id)}
 			{#if e.type === 'comment'}
 				<div class="c">
-					<span class="av" class:ai={e.c.actor === 'ai'}>{e.c.actor === 'ai' ? '✦' : 'You'.slice(0, 1)}</span>
+					<span class="av" class:ai={e.c.actor === 'ai'}>{actorInitial(e.c, $aiName)}</span>
 					<div class="cmb">
 						<div class="meta">
-							<span class="who">{e.c.actor === 'ai' ? $aiName : 'You'}</span>
+							<span class="who">{actorLabel(e.c, $aiName, { human: 'You' })}</span>
 							{#if e.c.kind === 'blocked_reason'}<span class="when">blocked reason</span>{/if}
 							<span class="sp"></span>
 							<span class="when">{rel(e.at)}</span>
@@ -154,7 +155,7 @@
 				{@const Icon = ICON[e.a.kind] || CircleDot}
 				<div class="ev">
 					<span class="ic"><Icon size={12} strokeWidth={2} /></span>
-					<span class="evtext"><span class="actor" class:ai={e.a.actor === 'ai'}>{e.a.actor === 'ai' ? `✦ ${$aiName}` : 'You'}</span> {verb(e.a)}</span>
+					<span class="evtext"><span class="actor" class:ai={e.a.actor === 'ai'}>{actorLabel(e.a, $aiName, { human: 'You' })}</span> {verb(e.a)}</span>
 					<span class="when">{rel(e.at)}</span>
 				</div>
 			{/if}

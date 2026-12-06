@@ -111,7 +111,7 @@ func (s *Server) handleSaveDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Live: every connected client refreshes its document list on this.
-	s.bus.Publish(events.Event{Type: events.DocumentSaved, WorkspaceID: ws(r), Actor: saved.Author, Document: &saved})
+	s.bus.Publish(events.Event{Type: events.DocumentSaved, WorkspaceID: ws(r), Actor: saved.Author, ActorSnapshot: saved.ActorSnapshot, Document: &saved})
 	writeJSON(w, 200, saved)
 }
 
@@ -145,15 +145,18 @@ func (s *Server) handleUpdateDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		ids[i] = v
 	}
+	actor := auth.ActorFrom(r.Context())
+	var snapshot models.ActorSnapshot
 	saved, err := s.store.UpdateDocument(r.Context(), ws(r), r.PathValue("id"), store.DocumentPatch{
 		Title: req.Title, BodyMD: req.BodyMd, Type: req.Type,
 		ProjectID: ids[0], InitiativeID: ids[1], IssueID: ids[2],
 		Labels: store.DocLabels{Set: req.LabelIds != nil || req.LabelNames != nil, IDs: req.LabelIds, Names: req.LabelNames},
+		Actor:  actor, ActorOut: &snapshot,
 	})
 	if handleStoreErr(w, err) {
 		return
 	}
-	s.bus.Publish(events.Event{Type: events.DocumentSaved, WorkspaceID: ws(r), Actor: saved.Author, Document: &saved})
+	s.bus.Publish(events.Event{Type: events.DocumentSaved, WorkspaceID: ws(r), Actor: actor, ActorSnapshot: snapshot, Document: &saved})
 	writeJSON(w, 200, saved)
 }
 

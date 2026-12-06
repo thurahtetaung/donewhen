@@ -111,7 +111,13 @@ const issueCols = `i.id, i.workspace_id, i.number, i.key, i.title, i.description
 	i.created_at, i.updated_at,
 	(SELECT count(*) FROM issue_criteria c WHERE c.issue_id = i.id AND c.done) AS criteria_done,
 	(SELECT count(*) FROM issue_criteria c WHERE c.issue_id = i.id) AS criteria_total,
-	coalesce((SELECT a.actor FROM activity a WHERE a.issue_id = i.id ORDER BY a.created_at DESC LIMIT 1), '') AS last_actor`
+	coalesce(last_activity.actor, ''), last_activity.actor_name, last_activity.actor_detail`
+
+const issueFrom = ` FROM issues i LEFT JOIN LATERAL (
+	SELECT a.actor, a.actor_name, a.actor_detail FROM activity a
+	WHERE a.issue_id = i.id AND a.workspace_id = i.workspace_id
+	ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+) last_activity ON true`
 
 // issueDest is where each of issueCols lands, in order. Every query that
 // selects issueCols scans through this, so a new column is added in one place.
@@ -119,7 +125,7 @@ func issueDest(is *models.Issue) []any {
 	return []any{&is.ID, &is.WorkspaceID, &is.Number, &is.Key, &is.Title, &is.DescriptionMD,
 		&is.StateID, &is.ProjectID, &is.AssigneeID, &is.Priority, &is.Position,
 		&is.DocCount, &is.ParentKey, &is.ChildCount, &is.GitBranch, &is.PRURL,
-		&is.CreatedAt, &is.UpdatedAt, &is.CriteriaDone, &is.CriteriaTotal, &is.LastActor}
+		&is.CreatedAt, &is.UpdatedAt, &is.CriteriaDone, &is.CriteriaTotal, &is.LastActor, &is.LastActorName, &is.LastActorDetail}
 }
 
 func scanIssue(row pgx.Row) (models.Issue, error) {
@@ -136,7 +142,7 @@ func (s *Store) ListIssues(ctx context.Context, f IssueFilter) ([]models.Issue, 
 	if f.WorkspaceID == "" && len(f.WorkspaceIDs) == 0 {
 		return nil, errors.New("ListIssues: workspace id is required")
 	}
-	q := `SELECT ` + issueCols + ` FROM issues i WHERE i.workspace_id = ANY($1)`
+	q := `SELECT ` + issueCols + issueFrom + ` WHERE i.workspace_id = ANY($1)`
 	args := []any{scopeIDs(f.WorkspaceID, f.WorkspaceIDs)}
 	n := 1
 	add := func(cond string, v any) {
@@ -273,8 +279,8 @@ func attachLabelsQ(ctx context.Context, q queryer, issues []models.Issue) ([]mod
 
 // IssuesMissingDocs returns completed-category issues with no attached document.
 func (s *Store) IssuesMissingDocs(ctx context.Context, wsIDs []string) ([]models.Issue, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+issueCols+`
-		FROM issues i JOIN workflow_states w ON w.id = i.state_id
+	rows, err := s.pool.Query(ctx, `SELECT `+issueCols+issueFrom+`
+		JOIN workflow_states w ON w.id = i.state_id
 		WHERE i.workspace_id = ANY($1)
 		  AND w.category = 'completed'
 		  AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.issue_id = i.id)
@@ -299,7 +305,7 @@ func (s *Store) IssuesMissingDocs(ctx context.Context, wsIDs []string) ([]models
 
 func (s *Store) GetIssue(ctx context.Context, wsID, id string) (models.Issue, error) {
 	is, err := scanIssue(s.pool.QueryRow(ctx,
-		`SELECT `+issueCols+` FROM issues i WHERE i.id=$1 AND i.workspace_id=$2`, id, wsID))
+		`SELECT `+issueCols+issueFrom+` WHERE i.id=$1 AND i.workspace_id=$2`, id, wsID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return is, ErrNotFound
 	}
@@ -315,7 +321,7 @@ func (s *Store) GetIssue(ctx context.Context, wsID, id string) (models.Issue, er
 
 // getIssueTx reads an issue inside a transaction, optionally locking its row.
 func (s *Store) getIssueTx(ctx context.Context, tx pgx.Tx, wsID, id string, lock bool) (models.Issue, error) {
-	q := `SELECT ` + issueCols + ` FROM issues i WHERE i.id=$1 AND i.workspace_id=$2`
+	q := `SELECT ` + issueCols + issueFrom + ` WHERE i.id=$1 AND i.workspace_id=$2`
 	if lock {
 		q += ` FOR UPDATE OF i`
 	}
@@ -336,7 +342,7 @@ func (s *Store) getIssueTx(ctx context.Context, tx pgx.Tx, wsID, id string, lock
 // GetIssueByKey resolves an issue by its human key (e.g. "K-42"), case-insensitive.
 func (s *Store) GetIssueByKey(ctx context.Context, wsID, key string) (models.Issue, error) {
 	is, err := scanIssue(s.pool.QueryRow(ctx,
-		`SELECT `+issueCols+` FROM issues i WHERE upper(i.key)=upper($1) AND i.workspace_id=$2`, key, wsID))
+		`SELECT `+issueCols+issueFrom+` WHERE upper(i.key)=upper($1) AND i.workspace_id=$2`, key, wsID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return is, ErrNotFound
 	}
@@ -722,6 +728,11 @@ func (s *Store) UpdateIssue(ctx context.Context, wsID, id string, p IssuePatch) 
 			if err := s.gateTx(ctx, tx, id, resolved, p.ForceGate, p.GateOut); err != nil {
 				return models.Issue{}, err
 			}
+			snapshot, err := snapshotActor(ctx, tx, wsID, p.Actor)
+			if err != nil {
+				return models.Issue{}, err
+			}
+			ctx = WithActorSnapshot(ctx, snapshot)
 			if err := s.blockedReasonTx(ctx, tx, id, resolved, p.BlockedReason, p.Actor); err != nil {
 				return models.Issue{}, err
 			}

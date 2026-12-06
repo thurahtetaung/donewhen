@@ -4,6 +4,7 @@
 	import StateIcon from './StateIcon.svelte';
 	import { Box } from '@lucide/svelte';
 	import { flashIssueId } from '$lib/ui.js';
+	import { actorInitial, actorLabel } from '$lib/format.js';
 	import {
 		states, projects, activeProject, activeInitiative, loadIssues,
 		blockLinks, issues, aiName
@@ -22,6 +23,7 @@
 	// Summaries ride on the issue list payload (no per-card requests).
 	const crit = $derived({ done: issue.criteriaDone ?? 0, total: issue.criteriaTotal ?? 0 });
 	const lastActor = $derived(issue.lastActor || null);
+	const attribution = $derived({ actor: lastActor, actorName: issue.lastActorName, actorDetail: issue.lastActorDetail });
 
 	// Click (or keyboard-activate) the epic tag → filter the board to that
 	// epic. It sits inside the card's <a>, so both the click and the keydown
@@ -91,9 +93,9 @@
 			class="actor"
 			class:on={lastActor}
 			class:ai={lastActor === 'ai'}
-			title={lastActor === 'ai' ? `Last changed by ${$aiName}` : lastActor === 'human' ? 'Last changed by you' : 'No activity yet'}
+			title={lastActor ? `Last changed by ${actorLabel(attribution, $aiName)}` : 'No activity yet'}
 		>
-			{lastActor === 'ai' ? $aiName[0] : lastActor === 'human' ? 'Y' : ''}
+			{lastActor ? actorInitial(attribution, $aiName) : ''}
 		</span>
 	</div>
 </a>

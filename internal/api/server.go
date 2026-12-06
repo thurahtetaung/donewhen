@@ -209,6 +209,7 @@ func (s *Server) Handler() http.Handler {
 	// API tokens.
 	mux.HandleFunc("GET /api/tokens", s.sessionOnly(s.handleListTokens))
 	mux.HandleFunc("POST /api/tokens", s.sessionOnly(s.handleCreateToken))
+	mux.HandleFunc("PATCH /api/tokens/{id}", s.sessionOnly(s.handleRenameToken))
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.sessionOnly(s.handleDeleteToken))
 
 	// Metadata.

@@ -1,5 +1,6 @@
 <script>
 	import { aiName } from '$lib/store.js';
+	import { actorLabel } from '$lib/format.js';
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
@@ -146,7 +147,7 @@
 		applyEvent(ev);
 		if (ev.issue) flashIssue(ev.issue.id);
 		if (ev.type === 'issue.state_changed' && ev.issue && ev.to) {
-			const who = ev.actor === 'ai' ? $aiName : 'you';
+			const who = actorLabel(ev, $aiName);
 			showToast(`${ev.issue.key} → ${ev.to.name} (by ${who})`);
 		}
 	}

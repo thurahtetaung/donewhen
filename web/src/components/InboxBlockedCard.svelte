@@ -2,7 +2,7 @@
 	// One "Blocked — needs you" row: the issue, why it's stuck (the latest
 	// comment's excerpt — real blocked-reason data is PP-207, out of scope
 	// here), and a quick Open / Reply.
-	import { rel } from '$lib/format.js';
+	import { actorLabel, rel } from '$lib/format.js';
 
 	let {
 		item,
@@ -31,7 +31,9 @@
 		{#if blockedByKey}<span class="dot2">·</span><span class="blk">⛌ {blockedByKey}</span>{/if}
 	</div>
 	<p class="bl-reason">
-		<b>✦ {aiName} —</b>
+		{#if item.reason && item.reasonComment}
+			<b>{actorLabel(item.reasonComment, aiName, { human: 'You' })} —</b>
+		{/if}
 		{item.reason || "No update yet — open the issue to see what's stuck."}
 	</p>
 	<div class="bl-actions">
@@ -42,7 +44,7 @@
 		<div class="bl-reply">
 			<textarea
 				class="textarea"
-				placeholder="Reply to {aiName}…"
+				placeholder={item.reasonComment?.actor === 'ai' ? `Reply to ${actorLabel(item.reasonComment, aiName, { compact: true })}…` : 'Write a reply…'}
 				value={replyText}
 				oninput={(e) => onReplyInput?.(e.target.value)}
 			></textarea>

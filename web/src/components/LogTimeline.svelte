@@ -8,7 +8,7 @@
 	// PP-186). A kind this doesn't recognize still renders, generically.
 	import { aiName } from '$lib/store.js';
 	import { goto } from '$app/navigation';
-	import { rel } from '$lib/format.js';
+	import { actorLabel, rel } from '$lib/format.js';
 
 	let { items = [], newSince = null, showIssue = true } = $props();
 
@@ -20,6 +20,7 @@
 		title_changed: '✎',
 		commented: '✎',
 		artifact_written: '▤',
+		artifact_updated: '▤',
 		deleted: '✕',
 		commit_linked: '⎇',
 		criterion_checked: '✓',
@@ -27,7 +28,7 @@
 		assignee_changed: '◐',
 		description_changed: '≡'
 	};
-	const ACCENT = new Set(['artifact_written', 'commit_linked', 'criterion_checked']);
+	const ACCENT = new Set(['artifact_written', 'artifact_updated', 'commit_linked', 'criterion_checked']);
 	const DANGER = new Set(['deleted']);
 
 	function verb(a) {
@@ -46,6 +47,8 @@
 				return `commented: “${a.detail}”`;
 			case 'artifact_written':
 				return `wrote artifact “${a.detail}”`;
+			case 'artifact_updated':
+				return `updated artifact “${a.detail}”`;
 			case 'epic_archived':
 				return a.detail ? `archived epic “${a.detail}”` : 'archived an epic';
 			case 'epic_unarchived':
@@ -124,7 +127,7 @@
 						{#if showIssue && a.issueKey}
 							<button class="ekey" onclick={() => goto('/issue/' + a.issueKey)}>{a.issueKey}</button>
 						{/if}
-						<span class="eactor" class:ai={a.actor === 'ai'}>{a.actor === 'ai' ? `✦ ${$aiName}` : 'You'}</span>
+						<span class="eactor" class:ai={a.actor === 'ai'}>{actorLabel(a, $aiName, { human: 'You' })}</span>
 						{#if monoLead(a)}
 							<span class="everb">{monoLead(a)}</span><span class="everb mono">{a.detail}</span>
 						{:else}

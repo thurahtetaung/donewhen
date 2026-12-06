@@ -135,8 +135,12 @@ type APIToken struct {
 // CreateAPIToken mints a token. Pass wsID to pin it to a single workspace, so
 // an agent working in one repo can never see another workspace's issues.
 func (s *Store) CreateAPIToken(ctx context.Context, userID, name, hash string, wsID *string) (APIToken, error) {
+	name, err := validateTokenName(name)
+	if err != nil {
+		return APIToken{}, err
+	}
 	var t APIToken
-	err := s.pool.QueryRow(ctx,
+	err = s.pool.QueryRow(ctx,
 		`INSERT INTO api_tokens (user_id, name, hash, workspace_id) VALUES ($1,$2,$3,$4)
 		 RETURNING id, name, created_at, last_used_at, workspace_id`,
 		userID, name, hash, wsID).Scan(&t.ID, &t.Name, &t.CreatedAt, &t.LastUsedAt, &t.WorkspaceID)
@@ -164,21 +168,45 @@ func (s *Store) ListAPITokens(ctx context.Context, userID string) ([]APIToken, e
 }
 
 // LookupAPIToken resolves a token hash to its owner and touches last_used_at.
-// The second return is the workspace the token is pinned to, or nil when it may
-// act on any workspace its owner belongs to.
-func (s *Store) LookupAPIToken(ctx context.Context, hash string) (models.User, *string, error) {
+func (s *Store) LookupAPIToken(ctx context.Context, hash string) (models.User, APIToken, error) {
 	var u models.User
-	var wsID *string
+	var t APIToken
 	err := s.pool.QueryRow(ctx, `
 		UPDATE api_tokens t SET last_used_at=now()
 		FROM users u
 		WHERE t.hash=$1 AND u.id = t.user_id
-		RETURNING u.id, u.email, u.created_at, t.workspace_id`,
-		hash).Scan(&u.ID, &u.Email, &u.CreatedAt, &wsID)
+		RETURNING u.id, u.email, u.created_at, t.id, t.name, t.created_at, t.last_used_at, t.workspace_id`,
+		hash).Scan(&u.ID, &u.Email, &u.CreatedAt, &t.ID, &t.Name, &t.CreatedAt, &t.LastUsedAt, &t.WorkspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return u, nil, ErrNotFound
+		return u, t, ErrNotFound
 	}
-	return u, wsID, err
+	return u, t, err
+}
+
+func validateTokenName(raw string) (string, error) {
+	name, ok := displayName(raw, MaxAINameLen)
+	if !ok {
+		return "", invalid("token name must be 1–%d characters of plain text", MaxAINameLen)
+	}
+	return name, nil
+}
+
+func (s *Store) RenameAPIToken(ctx context.Context, userID, id, rawName string) (APIToken, error) {
+	name, err := validateTokenName(rawName)
+	if err != nil {
+		return APIToken{}, err
+	}
+	var t APIToken
+	err = s.pool.QueryRow(ctx, `
+		UPDATE api_tokens t SET name=$3
+		WHERE t.id=$1 AND t.user_id=$2
+		RETURNING t.id, t.name, t.created_at, t.last_used_at, t.workspace_id,
+			(SELECT name FROM workspaces WHERE id=t.workspace_id)`,
+		id, userID, name).Scan(&t.ID, &t.Name, &t.CreatedAt, &t.LastUsedAt, &t.WorkspaceID, &t.WorkspaceName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
 }
 
 func (s *Store) DeleteAPIToken(ctx context.Context, userID, id string) error {

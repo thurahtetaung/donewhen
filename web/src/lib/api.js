@@ -213,6 +213,7 @@ export const api = {
 	// tokens
 	tokens: () => request('GET', '/tokens'),
 	createToken: (name, workspace) => request('POST', '/tokens', { name, workspace }),
+	renameToken: (id, name) => request('PATCH', `/tokens/${id}`, { name }),
 	deleteToken: (id) => request('DELETE', `/tokens/${id}`),
 
 	// push

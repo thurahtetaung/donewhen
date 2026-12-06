@@ -43,6 +43,7 @@ func (d *deps) registerContent(s *server.MCPServer) {
 		mcp.WithDescription("Add a comment to an issue."),
 		mcp.WithString("issueId", mcp.Required(), mcp.Description("Issue id or key")),
 		mcp.WithString("body", mcp.Required(), mcp.Description("Markdown comment body")),
+		actorDetailArg(),
 		wsArg(),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		ref, err := req.RequireString("issueId")
@@ -61,6 +62,7 @@ func (d *deps) registerContent(s *server.MCPServer) {
 		if err != nil {
 			return toolErr(err), nil
 		}
+		ctx = store.WithActorDetail(ctx, req.GetString("agent", ""))
 		c, err := d.svc.AddComment(ctx, wsID, is.ID, body, auth.ActorAI)
 		if err != nil {
 			return toolErr(err), nil
@@ -153,6 +155,7 @@ func (d *deps) registerContent(s *server.MCPServer) {
 		mcp.WithString("initiative", mcp.Description("Attach to this initiative id")),
 		mcp.WithArray("labels", mcp.Description("Label names (exclusive groups enforced)"),
 			mcp.Items(map[string]any{"type": "string"})),
+		actorDetailArg(),
 		wsArg(),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		wsID, err := d.scopeOne(ctx, req, documentRef(req.GetString("id", "")), issueRef(req.GetString("issue", "")),
@@ -177,6 +180,8 @@ func (d *deps) registerContent(s *server.MCPServer) {
 			labels = store.DocLabels{Set: true, Names: names}
 		}
 		var saved models.Document
+		ctx = store.WithActorDetail(ctx, req.GetString("agent", ""))
+		var snapshot models.ActorSnapshot
 		if id := req.GetString("id", ""); id != "" {
 			// Update: only the keys actually sent are changed.
 			saved, err = d.store.UpdateDocument(ctx, wsID, id, store.DocumentPatch{
@@ -187,6 +192,8 @@ func (d *deps) registerContent(s *server.MCPServer) {
 				ProjectID:    argString(req, "project"),
 				InitiativeID: argString(req, "initiative"),
 				Labels:       labels,
+				Actor:        auth.ActorAI,
+				ActorOut:     &snapshot,
 			})
 		} else {
 			typ := req.GetString("type", "")
@@ -202,12 +209,13 @@ func (d *deps) registerContent(s *server.MCPServer) {
 				IssueID:      issueID,
 				InitiativeID: strp(req.GetString("initiative", "")),
 			}, labels)
+			snapshot = saved.ActorSnapshot
 		}
 		if err != nil {
 			return toolErr(err), nil
 		}
 		// Live: the web Artifacts list refreshes on this without a reload.
-		d.svc.Bus.Publish(events.Event{Type: events.DocumentSaved, WorkspaceID: wsID, Actor: saved.Author, Document: &saved})
+		d.svc.Bus.Publish(events.Event{Type: events.DocumentSaved, WorkspaceID: wsID, Actor: auth.ActorAI, ActorSnapshot: snapshot, Document: &saved})
 		return jsonResult(saved)
 	})
 

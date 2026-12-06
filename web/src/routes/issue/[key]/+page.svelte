@@ -19,7 +19,7 @@
 	import Blockers from '$components/Blockers.svelte';
 	import PageHeader from '$components/PageHeader.svelte';
 	import Tick from '$components/Tick.svelte';
-	import { rel } from '$lib/format.js';
+	import { actorLabel, rel } from '$lib/format.js';
 
 	let issue = $state(null);
 	let notFound = $state(false);
@@ -618,9 +618,10 @@
 						</div>
 
 						{#if descConflict}
+							{@const editor = { actor: issue.lastActor, actorName: issue.lastActorName, actorDetail: issue.lastActorDetail }}
 							<div class="conflict-banner">
 								<span class="bic">✦</span>
-								<span class="btext"><b>{$aiName} updated this issue</b> while you were editing the description.</span>
+								<span class="btext"><b>{editor.actor ? `${actorLabel(editor, $aiName, { human: 'You' })} updated this issue` : 'This issue changed'}</b> while you were editing the description.</span>
 								<span class="sp"></span>
 								<button class="btn sd sm" onclick={reviewConflict}>Review changes</button>
 								<button class="btn danger sm" onclick={saveDesc}>Overwrite</button>
@@ -699,7 +700,7 @@
 								<button class="doc-link" onclick={() => goto(`/artifacts?doc=${d.id}`)}>
 									<span class="dl-ic">{DOC_ICON[d.type] || '▤'}</span>
 									<span class="dl-t">{d.title}</span>
-									{#if d.author === 'ai'}<span class="dl-ai">✦ {$aiName}</span>{/if}
+									{#if d.author === 'ai'}<span class="dl-ai" title={actorLabel(d, $aiName)}>✦ {actorLabel(d, $aiName, { compact: true })}</span>{/if}
 								</button>
 							{/each}
 						</section>

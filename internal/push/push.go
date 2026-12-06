@@ -85,7 +85,11 @@ func (n *Notifier) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if p, want := n.build(e, n.aiName(ctx, e.WorkspaceID)); want {
+			fallback := ""
+			if e.Actor == "ai" && e.ActorName == nil {
+				fallback = n.aiName(ctx, e.WorkspaceID)
+			}
+			if p, want := n.build(e, fallback); want {
 				n.broadcast(ctx, e.WorkspaceID, p)
 			}
 		}
@@ -103,23 +107,30 @@ func (n *Notifier) aiName(ctx context.Context, wsID string) string {
 }
 
 // build turns an event into a notification payload, or want=false to skip.
-// aiName labels AI actions.
-func (n *Notifier) build(e events.Event, aiName string) (payload, bool) {
+func (n *Notifier) build(e events.Event, fallback string) (payload, bool) {
 	actor := "you"
 	if e.Actor == "ai" {
-		actor = aiName
+		actor = fallback
+		if e.ActorName != nil {
+			actor = *e.ActorName
+		}
 	}
 	switch e.Type {
 	case events.IssueStateChanged:
 		if e.Issue == nil || e.To == nil {
 			return payload{}, false
 		}
-		return payload{
+		p := payload{
 			Title: fmt.Sprintf("%s → %s", e.Issue.Key, e.To.Name),
 			Body:  fmt.Sprintf("%s (moved by %s)", e.Issue.Title, actor),
 			URL:   n.issueURL(e.Issue),
 			Tag:   e.Issue.ID,
-		}, true
+		}
+		if e.Actor == "ai" {
+			p.Title = fmt.Sprintf("%s moved %s to %s", actor, e.Issue.Key, e.To.Name)
+			p.Body = e.Issue.Title
+		}
+		return p, true
 	case events.IssueCreated:
 		// A person's own quick-capture is not news to them (or their workspace);
 		// only issues an agent files are worth a notification.

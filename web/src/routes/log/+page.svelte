@@ -1,5 +1,4 @@
 <script>
-	import { aiName } from '$lib/store.js';
 	import PageHeader from '$components/PageHeader.svelte';
 	import { onMount } from 'svelte';
 	import { api, getWorkspace } from '$lib/api.js';
@@ -16,7 +15,7 @@
 		{ key: 'description_changed', label: 'Description' },
 		{ key: 'commit_linked', label: 'Commits' },
 		{ key: 'criterion_checked', label: 'Criteria' },
-		{ key: 'artifact_written', label: 'Docs saved' }
+		{ key: 'documents', label: 'Docs saved' }
 	];
 
 	let items = $state([]);
@@ -29,7 +28,9 @@
 	const scope = $derived(
 		$activeInitiative ? ($initiatives.find((i) => i.id === $activeInitiative)?.name ?? 'Project') : 'All issues'
 	);
-	const filtered = $derived(typeFilter ? items.filter((a) => a.kind === typeFilter) : items);
+	const filtered = $derived(typeFilter ? items.filter((a) =>
+		typeFilter === 'documents' ? ['artifact_written', 'artifact_updated'].includes(a.kind) : a.kind === typeFilter
+	) : items);
 
 	let loadSeq = 0;
 	async function load(a, ini) {
@@ -88,7 +89,7 @@
 		<div class="seg">
 			<button class="sg" class:on={actor === ''} onclick={() => (actor = '')}>All</button>
 			<button class="sg" class:on={actor === 'human'} onclick={() => (actor = 'human')}>You</button>
-			<button class="sg" class:on={actor === 'ai'} onclick={() => (actor = 'ai')}>✦ {$aiName}</button>
+			<button class="sg" class:on={actor === 'ai'} onclick={() => (actor = 'ai')}>Automated</button>
 		</div>
 	</div>
 	<div class="log-filters" use:autohide>

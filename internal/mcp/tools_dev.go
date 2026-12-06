@@ -9,6 +9,7 @@ import (
 
 	"github.com/johnreginald/donewhen/internal/auth"
 	"github.com/johnreginald/donewhen/internal/models"
+	"github.com/johnreginald/donewhen/internal/store"
 )
 
 // registerDev exposes the "how it was done" + "done-when" surface: link commits,
@@ -186,6 +187,7 @@ func (d *deps) registerDev(s *server.MCPServer) {
 		mcp.WithBoolean("done", mcp.Description("Met? default true")),
 		mcp.WithString("evidence", mcp.Description("Reference to what verified this — e.g. an evidence id "+
 			"or artifact path. Recorded alongside the tick so the record shows why it passed, not just that it did.")),
+		actorDetailArg(),
 		wsArg(),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		wsID, err := d.scopeOne(ctx, req, issueRef(req.GetString("issue", "")))
@@ -219,6 +221,7 @@ func (d *deps) registerDev(s *server.MCPServer) {
 		if e := strings.TrimSpace(req.GetString("evidence", "")); e != "" {
 			evidence = &e
 		}
+		ctx = store.WithActorDetail(ctx, req.GetString("agent", ""))
 		c, err := d.store.UpdateCriterionAs(ctx, wsID, target.ID, nil, &done, nil, nil, evidence, auth.ActorAI)
 		if err != nil {
 			return toolErr(err), nil

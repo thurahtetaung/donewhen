@@ -11,12 +11,12 @@ import (
 
 const activityCols = `a.id, a.issue_id, coalesce(a.issue_key,''), coalesce(a.issue_title,''),
 	a.actor, a.kind, coalesce(a.field,''), coalesce(a.from_val,''), coalesce(a.to_val,''),
-	coalesce(a.detail,''), a.created_at`
+	coalesce(a.detail,''), a.created_at, a.actor_name, a.actor_detail`
 
 func scanActivity(row pgx.Row) (models.Activity, error) {
 	var a models.Activity
 	err := row.Scan(&a.ID, &a.IssueID, &a.IssueKey, &a.IssueTitle, &a.Actor, &a.Kind,
-		&a.Field, &a.FromVal, &a.ToVal, &a.Detail, &a.CreatedAt)
+		&a.Field, &a.FromVal, &a.ToVal, &a.Detail, &a.CreatedAt, &a.ActorName, &a.ActorDetail)
 	return a, err
 }
 

@@ -1,5 +1,16 @@
 // Small display formatters shared across views.
 
+export function actorLabel(row, fallback, { compact = false, human = 'you' } = {}) {
+	if ((row.actor ?? row.author) !== 'ai') return human;
+	const name = row.actorName ?? fallback;
+	return !compact && row.actorDetail ? `${name} · ${row.actorDetail}` : name;
+}
+
+export function actorInitial(row, fallback) {
+	const [initial] = actorLabel(row, fallback, { compact: true });
+	return initial?.toUpperCase() ?? '';
+}
+
 // rel renders a timestamp as "5m ago", falling back to a date after a week.
 export function rel(iso) {
 	if (!iso) return '';
@@ -60,6 +71,8 @@ export function activityVerb(a) {
 			return `${a.to === 'true' ? 'ticked' : 'unticked'} “${a.from}”`;
 		case 'artifact_written':
 			return `wrote artifact “${a.detail}”`;
+		case 'artifact_updated':
+			return `updated artifact “${a.detail}”`;
 		case 'epic_archived':
 			return a.detail ? `archived epic “${a.detail}”` : 'archived an epic';
 		case 'epic_unarchived':

@@ -94,6 +94,9 @@ func TestStateChangePublishesStateChangedNotUpdated(t *testing.T) {
 	if !ok || row.Field != "status" || row.FromVal != "Backlog" || row.ToVal != "Ready" || row.Actor != "ai" {
 		t.Fatalf("state_changed row = %+v (found %v)", row, ok)
 	}
+	if row.ActorName == nil || *row.ActorName != "Clanker" || ev.ActorName == nil || *ev.ActorName != *row.ActorName {
+		t.Fatalf("workspace fallback differs between event and activity: %+v / %+v", ev.ActorSnapshot, row.ActorSnapshot)
+	}
 }
 
 func TestFieldChangePublishesUpdatedWithMatchingActivity(t *testing.T) {
