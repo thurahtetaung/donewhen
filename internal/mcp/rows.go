@@ -56,16 +56,17 @@ func page[T any](name string, rows []T, limit int) map[string]any {
 }
 
 type issueRow struct {
-	Key        string   `json:"key"`
-	Title      string   `json:"title"`
-	State      string   `json:"state"`
-	Priority   int      `json:"priority,omitempty"`
-	Labels     []string `json:"labels,omitempty"`
-	ParentKey  *string  `json:"parentKey,omitempty"`
-	ProjectID  *string  `json:"projectId,omitempty"`
-	ChildCount int      `json:"childCount,omitempty"`
-	DocCount   int      `json:"docCount,omitempty"`
-	Updated    string   `json:"updated"`
+	QualifiedKey string   `json:"qualifiedKey,omitempty"`
+	Key          string   `json:"key"`
+	Title        string   `json:"title"`
+	State        string   `json:"state"`
+	Priority     int      `json:"priority,omitempty"`
+	Labels       []string `json:"labels,omitempty"`
+	ParentKey    *string  `json:"parentKey,omitempty"`
+	ProjectID    *string  `json:"projectId,omitempty"`
+	ChildCount   int      `json:"childCount,omitempty"`
+	DocCount     int      `json:"docCount,omitempty"`
+	Updated      string   `json:"updated"`
 }
 
 // issueRows projects issues to list rows. states maps state id to name; the

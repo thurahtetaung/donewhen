@@ -15,6 +15,7 @@ const (
 	IssueUpdated      = "issue.updated"
 	IssueStateChanged = "issue.state_changed"
 	IssueDeleted      = "issue.deleted"
+	IssueBlockers     = "issue.blockers"
 	CommentAdded      = "comment.added"
 	DocumentSaved     = "document.saved"
 	DocumentDeleted   = "document.deleted"

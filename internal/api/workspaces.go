@@ -16,20 +16,9 @@ import (
 // workspace-scoped — but it still only ever returns the caller's memberships.
 func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
-	items, err := s.store.ListMemberships(r.Context(), u.ID)
+	items, err := s.auth.ReachableWorkspaces(r.Context(), u.ID)
 	if handleStoreErr(w, err) {
 		return
-	}
-	// A pinned token can only ever act on one workspace; say so rather than
-	// offering a switcher full of options it will be refused.
-	if pin, ok := auth.TokenPinFrom(r.Context()); ok {
-		filtered := items[:0]
-		for _, m := range items {
-			if m.ID == pin {
-				filtered = append(filtered, m)
-			}
-		}
-		items = filtered
 	}
 	writeJSON(w, 200, orEmpty(items))
 }

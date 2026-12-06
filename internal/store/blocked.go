@@ -53,7 +53,7 @@ func (s *Store) blockedReasonTx(ctx context.Context, tx pgx.Tx, issueID, stateID
 
 // ListBlocked returns every Blocked issue in the workspace, oldest blocked
 // first, with the reason it was given and the issues it still waits on.
-func (s *Store) ListBlocked(ctx context.Context, wsID string) ([]models.BlockedItem, error) {
+func (s *Store) ListBlocked(ctx context.Context, wsID string, visible ...string) ([]models.BlockedItem, error) {
 	const lastMove = `SELECT %s FROM activity a
 		WHERE a.issue_id = i.id AND a.kind = 'state_changed' AND a.to_val = 'Blocked'
 		ORDER BY a.created_at DESC LIMIT 1`
@@ -63,12 +63,7 @@ func (s *Store) ListBlocked(ctx context.Context, wsID string) ([]models.BlockedI
 			coalesce((`+strings.Replace(lastMove, "%s", "a.actor", 1)+`), 'human') AS actor,
 			coalesce((SELECT c.body_md FROM comments c
 				WHERE c.issue_id = i.id AND c.kind = 'blocked_reason'
-				ORDER BY c.created_at DESC LIMIT 1), '') AS reason,
-			ARRAY(SELECT b.key FROM issue_blockers ib
-				JOIN issues b ON b.id = ib.blocker_id
-				JOIN workflow_states bs ON bs.id = b.state_id
-				WHERE ib.issue_id = i.id AND bs.category NOT IN ('completed', 'canceled')
-				ORDER BY b.number) AS waiting_on
+				ORDER BY c.created_at DESC LIMIT 1), '') AS reason
 		FROM issues i
 		WHERE i.workspace_id = $1
 		  AND i.state_id IN (SELECT id FROM workflow_states WHERE workspace_id = $1 AND lower(name) = 'blocked')
@@ -84,23 +79,38 @@ func (s *Store) ListBlocked(ctx context.Context, wsID string) ([]models.BlockedI
 		var is models.Issue
 		var since time.Time
 		var actor, reason string
-		var waiting []string
-		if err := rows.Scan(append(issueDest(&is), &since, &actor, &reason, &waiting)...); err != nil {
+		if err := rows.Scan(append(issueDest(&is), &since, &actor, &reason)...); err != nil {
 			return nil, err
 		}
 		issues = append(issues, is)
-		items = append(items, models.BlockedItem{Issue: is, Reason: reason, Since: since, Actor: actor, WaitingOn: waiting})
+		items = append(items, models.BlockedItem{Issue: is, Reason: reason, Since: since, Actor: actor})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
 	if _, err := s.attachLabels(ctx, issues); err != nil {
 		return nil, err
 	}
+	if len(items) == 0 {
+		return items, nil
+	}
+	links, err := s.ListBlockLinks(ctx, wsID, visible...)
+	if err != nil {
+		return nil, err
+	}
+	waiting := make(map[string][]models.IssueLink)
+	for _, link := range links {
+		if !link.Done {
+			waiting[link.IssueID] = append(waiting[link.IssueID], link.Blocker)
+		}
+	}
 	for i := range items {
 		items[i].Issue = issues[i]
-		if items[i].WaitingOn == nil {
-			items[i].WaitingOn = []string{}
+		items[i].WaitingOnLinks = append([]models.IssueLink{}, waiting[items[i].ID]...)
+		items[i].WaitingOn = make([]string, 0, len(items[i].WaitingOnLinks))
+		for _, link := range items[i].WaitingOnLinks {
+			items[i].WaitingOn = append(items[i].WaitingOn, link.Key)
 		}
 	}
 	return items, nil

@@ -131,3 +131,26 @@ test('long text without spaces renders fast', () => {
 		assert.ok(linked - plain < 50, `${name}: ${linked.toFixed(1)} ms with keys, ${plain.toFixed(1)} ms without`);
 	}
 });
+
+test('resolved prose keys link across workspaces while hidden titles stay private', () => {
+	const source = 'DW-1 waits for BAG-64, bagholdr/BAG-64 and HID-2. SHA-256 stays plain. `BAG-1`';
+	const collect = new Set();
+	renderMarkdown(source, P, { collect });
+	assert.deepEqual([...collect], ['DW-1', 'BAG-64', 'bagholdr/BAG-64', 'HID-2', 'SHA-256']);
+
+	const external = { key: 'BAG-64', workspace: 'bagholdr', workspaceId: 'b', title: 'A "quoted" title' };
+	const html = renderMarkdown(source, P, {
+		workspaceId: 'a',
+		links: {
+			'DW-1': { key: 'DW-1', workspaceId: 'a', title: 'Local ticket' },
+			'BAG-64': external,
+			'bagholdr/BAG-64': external,
+			'HID-2': { key: 'HID-2', workspaceId: 'h', noAccess: true }
+		}
+	});
+	assert.deepEqual(links(html), ['/issue/DW-1', '/issue/BAG-64', '/issue/BAG-64']);
+	assert.match(html, /BAG-64 <span class="issue-workspace">· bagholdr<\/span>/);
+	assert.match(html, /A &quot;quoted&quot; title/);
+	assert.match(html, /HID-2 · no access/);
+	assert.match(html, /SHA-256 stays plain/);
+});

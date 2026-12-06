@@ -1,7 +1,10 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +42,35 @@ func (s *Server) handleListIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetIssue(w http.ResponseWriter, r *http.Request) {
-	is, err := s.resolveIssue(r, r.PathValue("id"))
+	ref := r.PathValue("id")
+	if !strings.Contains(ref, "/") {
+		is, err := s.resolveIssue(r, ref)
+		if !errors.Is(err, store.ErrNotFound) {
+			if !handleStoreErr(w, err) {
+				writeJSON(w, 200, is)
+			}
+			return
+		}
+	}
+	loc, err := s.store.IssueLocation(r.Context(), ws(r), ref)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("no ticket %q", ref))
+		return
+	}
+	if handleStoreErr(w, err) {
+		return
+	}
+	if loc.WorkspaceID != ws(r) {
+		visible, err := s.linkWorkspaces(r)
+		if handleStoreErr(w, err) {
+			return
+		}
+		if !slices.Contains(visible, loc.WorkspaceID) {
+			writeErr(w, http.StatusNotFound, loc.AccessError().Error())
+			return
+		}
+	}
+	is, err := s.store.GetIssue(r.Context(), loc.WorkspaceID, loc.ID)
 	if handleStoreErr(w, err) {
 		return
 	}
@@ -63,6 +94,7 @@ func looksLikeKey(ref string) bool {
 }
 
 type issueCreateReq struct {
+	relationReq
 	Title         string   `json:"title"`
 	DescriptionMd string   `json:"descriptionMd"`
 	StateId       string   `json:"stateId"`
@@ -91,18 +123,23 @@ func (s *Server) handleCreateIssue(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "title required")
 		return
 	}
+	relations, err := s.relationInput(r, req.relationReq)
+	if handleStoreErr(w, err) {
+		return
+	}
 	in := store.IssueInput{
-		Title:         req.Title,
-		DescriptionMD: req.DescriptionMd,
-		StateID:       req.StateId,
-		StateName:     req.StateName,
-		ProjectID:     strPtr(req.ProjectId),
-		AssigneeID:    strPtr(req.AssigneeId),
-		Priority:      req.Priority,
-		ParentKey:     strPtr(req.ParentKey),
-		LabelIDs:      req.LabelIds,
-		LabelNames:    req.LabelNames,
-		ForceGate:     req.Force && canForceGate(r),
+		IssueRelationsInput: relations,
+		Title:               req.Title,
+		DescriptionMD:       req.DescriptionMd,
+		StateID:             req.StateId,
+		StateName:           req.StateName,
+		ProjectID:           strPtr(req.ProjectId),
+		AssigneeID:          strPtr(req.AssigneeId),
+		Priority:            req.Priority,
+		ParentKey:           strPtr(req.ParentKey),
+		LabelIDs:            req.LabelIds,
+		LabelNames:          req.LabelNames,
+		ForceGate:           req.Force && canForceGate(r),
 	}
 	is, err := s.svc.CreateIssue(r.Context(), ws(r), in, auth.ActorFrom(r.Context()))
 	if handleStoreErr(w, err) {
@@ -112,6 +149,7 @@ func (s *Server) handleCreateIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 type issueUpdateReq struct {
+	relationReq
 	Title         *string  `json:"title"`
 	DescriptionMd *string  `json:"descriptionMd"`
 	StateId       *string  `json:"stateId"`
@@ -139,14 +177,19 @@ func (s *Server) handleUpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	relations, err := s.relationInput(r, req.relationReq)
+	if handleStoreErr(w, err) {
+		return
+	}
 	p := store.IssuePatch{
-		Title:         req.Title,
-		DescriptionMD: req.DescriptionMd,
-		StateID:       req.StateId,
-		StateName:     req.StateName,
-		Priority:      req.Priority,
-		Position:      req.Position,
-		ForceGate:     req.Force && canForceGate(r),
+		IssueRelationsInput: relations,
+		Title:               req.Title,
+		DescriptionMD:       req.DescriptionMd,
+		StateID:             req.StateId,
+		StateName:           req.StateName,
+		Priority:            req.Priority,
+		Position:            req.Position,
+		ForceGate:           req.Force && canForceGate(r),
 		// Compared inside the update transaction, under the row lock.
 		ExpectedUpdatedAt: req.ExpectedUpdatedAt,
 		BlockedReason:     req.BlockedReason,

@@ -1,8 +1,6 @@
-// Ticket keys (DW-12) in text. Only the active workspace's prefix counts: the
-// issue page opens a key in the active workspace, so a key of another
-// workspace would lead to "not found". Strings such as UTF-8 or SHA-256 never
-// look like keys, and matching is case-sensitive.
-//
+// Ticket keys in text. A workspace prefix can be used for local links,
+// or rendered prose can resolve candidates against the issue catalog.
+
 // The rule runs once over each piece of text and never scans a run of
 // characters twice, so a long token or a line of underscores stays fast.
 
@@ -13,29 +11,36 @@ export function usablePrefix(prefix) {
 }
 
 // keyPattern matches either a URL (left as text) or a key. A key:
-// - is not glued to letters, digits, hyphens or a path before it (XDW-12,
-//   a-DW-12, docs/DW-12);
+// - starts at a word boundary outside a URL or a longer path;
 // - is not glued to letters, digits or hyphens after it, nor followed by a
-//   file extension (DW-12a, DW-12-2, DW-12.md);
-// - has no leading zero (DW-01), since no issue has that number.
+//   file extension (DW-12a, DW-12-2, DW-12.md).
 // A URL starts only where a scheme or www. starts a word, so a long run of
 // letters is read once.
-function keyPattern(prefix) {
+function keyPattern(key) {
 	return new RegExp(
 		`((?<![\\w+.-])(?:[A-Za-z][\\w+.-]*:\\/\\/|www\\.)\\S*)` +
-			`|(?<![\\w/\\\\-])${prefix}-[1-9]\\d*(?![\\w-]|\\.\\w)`,
+			`|(?<![\\w/\\\\-])${key}(?![\\w-]|\\.\\w)`,
 		'g'
 	);
 }
 
-// splitIssueKeys cuts plain text into text and key parts.
+// splitIssueKeys recognizes canonical keys for the active prefix.
 export function splitIssueKeys(text, prefix = '') {
-	const s = String(text ?? '');
 	const p = usablePrefix(prefix);
-	if (!p || !s) return s ? [{ kind: 'text', text: s }] : [];
+	return splitKeys(text, p && `${p}-[1-9]\\d*`);
+}
+
+// splitIssueRefs collects prose candidates. The database checks which exist.
+export function splitIssueRefs(text) {
+	return splitKeys(text, '(?:[A-Za-z0-9][A-Za-z0-9-]*/)?[A-Za-z][A-Za-z0-9]*-\\d+');
+}
+
+function splitKeys(text, key) {
+	const s = String(text ?? '');
+	if (!key || !s) return s ? [{ kind: 'text', text: s }] : [];
 	const out = [];
 	let last = 0;
-	for (const m of s.matchAll(keyPattern(p))) {
+	for (const m of s.matchAll(keyPattern(key))) {
 		if (m[1] !== undefined) continue; // a URL: stays in the text around it
 		if (m.index > last) out.push({ kind: 'text', text: s.slice(last, m.index) });
 		out.push({ kind: 'key', text: m[0] });
@@ -43,4 +48,26 @@ export function splitIssueKeys(text, prefix = '') {
 	}
 	if (last < s.length) out.push({ kind: 'text', text: s.slice(last) });
 	return out;
+}
+
+export const issueHref = (key) => '/issue/' + encodeURIComponent(key);
+
+export function issueLinkLabel(link, workspaceId) {
+	if (link.noAccess) return `${link.key} · no access`;
+	return link.workspaceId === workspaceId ? link.key : `${link.key} · ${link.workspace}`;
+}
+
+export function issueLinkTitle(link, workspaceId) {
+	const label = issueLinkLabel(link, workspaceId);
+	return link.title ? `${label} — ${link.title}` : label;
+}
+
+export function groupIssueLinks(links, workspaceId) {
+	const groups = new Map();
+	for (const link of links) {
+		const heading = link.noAccess ? 'no access' : link.workspaceId === workspaceId ? '' : link.workspace;
+		if (!groups.has(heading)) groups.set(heading, []);
+		groups.get(heading).push(link);
+	}
+	return groups;
 }

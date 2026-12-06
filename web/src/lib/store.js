@@ -7,10 +7,8 @@ export const workspaces = writable([]); // the caller's memberships
 export const activeWorkspace = writable(null); // the one everything is scoped to
 // What the active workspace calls its AI actor (Settings → Workspace).
 export const aiName = derived(activeWorkspace, (w) => w?.aiName || 'Clanker');
-// The active workspace's key prefix. Markdown and checklist items link keys
-// with it (issuekeys.js): the issue page opens a key in the active workspace,
-// so only its keys can be found. A derived string tells subscribers only when
-// the prefix changes, so rendered text is not redone on every workspace set.
+// The active prefix links checklist keys and provides local links while
+// Markdown resolves keys across workspaces.
 export const keyPrefix = derived(activeWorkspace, (w) => w?.keyPrefix || '');
 export const states = writable([]);
 export const projects = writable([]); // active epics only; archived ones are hidden
@@ -25,7 +23,7 @@ export const typeLabels = derived([labels, labelGroups], ([ls, groups]) => {
 	const typeGroup = groups.find((g) => g.name === 'type');
 	return typeGroup ? ls.filter((l) => l.groupId === typeGroup.id) : [];
 });
-// "Blocked by" links in the workspace: { issueId, blockerId, done }.
+// "Blocked by" edges touching the workspace, with a summary of each end.
 export const blockLinks = writable([]);
 export async function loadBlockLinks() {
 	const gen = wsGen;
@@ -174,6 +172,7 @@ export async function switchWorkspace(slug) {
 	activeInitiative.set('');
 	activeProject.set('');
 	activeFilters.set(emptyFilters());
+	blockLinks.set([]);
 	savedViews.set([]);
 	inboxCount.set(0);
 	issues.set([]);
@@ -288,7 +287,7 @@ export function applyEvent(ev) {
 	if (wsId && evWs && evWs !== wsId) return;
 	// A ticket moving can free (or re-block) the tickets it blocks, and can
 	// change what is waiting on the user.
-	if (ev.type === 'issue.blockers' || ev.type === 'issue.state_changed') loadBlockLinks();
+	if (['issue.blockers', 'issue.state_changed', 'issue.deleted', 'issue.updated'].includes(ev.type)) loadBlockLinks();
 	if (ev.type === 'issue.state_changed') scheduleInboxRefresh();
 	const id = ev.issue?.id || ev.issueId;
 	if (id && movingIds.has(id)) return;
