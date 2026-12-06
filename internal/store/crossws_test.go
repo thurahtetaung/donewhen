@@ -119,24 +119,50 @@ func TestImportRejectsForeignParent(t *testing.T) {
 	}
 }
 
-func TestSetBlockersScopedAndSerialised(t *testing.T) {
+func TestSetBlockersAcrossWorkspacesAndSerialised(t *testing.T) {
 	s := testStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	wsA, wsB := newWorkspace(t, s), newWorkspace(t, s)
-	a1, _ := s.CreateIssue(ctx, wsA, IssueInput{Title: "a1", StateName: "Backlog"})
-	a2, _ := s.CreateIssue(ctx, wsA, IssueInput{Title: "a2", StateName: "Backlog"})
-	b1, err := s.CreateIssue(ctx, wsB, IssueInput{Title: "b1", StateName: "Backlog"})
+	a1, err := s.CreateIssue(ctx, wsA, IssueInput{Title: "a1", StateName: "Backlog"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, err := s.CreateIssue(ctx, wsB, IssueInput{Title: "private title", StateName: "Backlog"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Foreign blocker.
-	_, err = s.SetBlockers(ctx, wsA, a1.ID, []string{b1.Key})
-	wantInvalid(t, err, "invalid_blocker")
-	_, err = s.SetBlockers(ctx, wsA, a1.ID, []string{b1.ID})
-	wantInvalid(t, err, "invalid_blocker")
+	// A foreign blocker resolves by key and by UUID.
+	for _, ref := range []string{b1.Key, b1.ID} {
+		by, err := s.SetBlockers(ctx, wsA, a1.ID, []string{ref})
+		if err != nil || len(by) != 1 || by[0].Key != b1.Key || by[0].Done {
+			t.Fatalf("foreign blocker %q: %+v, %v", ref, by, err)
+		}
+	}
+	by, err := s.ListBlockers(ctx, wsA, a1.ID, wsB)
+	if err != nil || len(by) != 1 || by[0].Title != b1.Title || by[0].NoAccess {
+		t.Fatalf("visible blocker: %+v, %v", by, err)
+	}
+	by, err = s.ListBlockers(ctx, wsA, a1.ID)
+	if err != nil || len(by) != 1 || by[0].Key != b1.Key || by[0].Title != "" || !by[0].NoAccess || by[0].Done {
+		t.Fatalf("hidden blocker: %+v, %v", by, err)
+	}
+	ready := "Ready"
+	_, err = s.UpdateIssue(ctx, wsA, a1.ID, IssuePatch{StateName: &ready})
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), b1.Key) || strings.Contains(err.Error(), b1.Title) {
+		t.Fatalf("moving to Ready with hidden blocker: %v", err)
+	}
+	canceled := "Canceled"
+	if _, err := s.UpdateIssue(ctx, wsB, b1.ID, IssuePatch{StateName: &canceled}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateIssue(ctx, wsA, a1.ID, IssuePatch{StateName: &ready}); err != nil {
+		t.Fatalf("closed blocker still prevented Ready: %v", err)
+	}
+	_, err = s.SetBlockers(ctx, wsA, a1.ID, []string{"MISSING-999"})
+	wantInvalid(t, err, `no ticket "MISSING-999"`)
 
-	// Missing and foreign target issue -> ErrNotFound (404), not an FK error.
+	// The target being edited still has to be in the given workspace.
 	if _, err := s.SetBlockers(ctx, wsA, "00000000-0000-0000-0000-000000000000", []string{a1.Key}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing issue: err = %v, want ErrNotFound", err)
 	}
@@ -144,24 +170,26 @@ func TestSetBlockersScopedAndSerialised(t *testing.T) {
 		t.Fatalf("foreign issue: err = %v, want ErrNotFound", err)
 	}
 
-	// Concurrent A->B and B->A: exactly one wins, the other is a cycle.
+	// Concurrent A->B and B->A across workspaces: one wins, the other is a cycle.
 	for round := 0; round < 10; round++ {
 		if _, err := s.SetBlockers(ctx, wsA, a1.ID, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.SetBlockers(ctx, wsA, a2.ID, nil); err != nil {
+		if _, err := s.SetBlockers(ctx, wsB, b1.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		errs := make([]error, 2)
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); _, errs[0] = s.SetBlockers(ctx, wsA, a1.ID, []string{a2.Key}) }()
-		go func() { defer wg.Done(); _, errs[1] = s.SetBlockers(ctx, wsA, a2.ID, []string{a1.Key}) }()
+		go func() { defer wg.Done(); _, errs[0] = s.SetBlockers(ctx, wsA, a1.ID, []string{b1.Key}) }()
+		go func() { defer wg.Done(); _, errs[1] = s.SetBlockers(ctx, wsB, b1.ID, []string{a1.Key}) }()
 		wg.Wait()
 		fails := 0
 		for _, e := range errs {
 			if e != nil {
 				wantInvalid(t, e, "block both forever")
+				wantInvalid(t, e, a1.Key)
+				wantInvalid(t, e, b1.Key)
 				fails++
 			}
 		}

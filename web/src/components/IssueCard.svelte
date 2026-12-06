@@ -3,11 +3,12 @@
 	import PriorityIcon from './PriorityIcon.svelte';
 	import StateIcon from './StateIcon.svelte';
 	import { Box } from '@lucide/svelte';
+	import { issueLinkLabel, issueLinkTitle } from '$lib/issuekeys.js';
 	import { flashIssueId } from '$lib/ui.js';
 	import { actorInitial, actorLabel } from '$lib/format.js';
 	import {
 		states, projects, activeProject, activeInitiative, loadIssues,
-		blockLinks, issues, aiName
+		blockLinks, aiName
 	} from '$lib/store.js';
 
 	let { issue } = $props();
@@ -16,8 +17,9 @@
 	const project = $derived($projects.find((p) => p.id === issue.projectId));
 
 	// Tickets it still waits on (blocked by, not yet Done) — one chip per key.
-	const waitingOn = $derived(
-		$blockLinks.filter((l) => l.issueId === issue.id && !l.done).map((l) => $issues.find((i) => i.id === l.blockerId)?.key).filter(Boolean)
+	const waitingOn = $derived($blockLinks.filter((l) => l.issueId === issue.id && !l.done).map((l) => l.blocker));
+	const blocksOutside = $derived(
+		$blockLinks.filter((l) => l.blockerId === issue.id && l.issue.workspaceId !== issue.workspaceId).map((l) => l.issue)
 	);
 
 	// Summaries ride on the issue list payload (no per-card requests).
@@ -85,8 +87,11 @@
 		{#each issue.labels ?? [] as l (l.id)}
 			<LabelPill label={l} />
 		{/each}
-		{#each waitingOn as key (key)}
-			<span class="blk">⊘ {key}</span>
+		{#each waitingOn as link (link.id)}
+			<span class="blk" title={issueLinkTitle(link, issue.workspaceId)}>⊘ {issueLinkLabel(link, issue.workspaceId)}</span>
+		{/each}
+		{#each blocksOutside as link (link.id)}
+			<span class="blk" title={issueLinkTitle(link, issue.workspaceId)}>Blocks {issueLinkLabel(link, issue.workspaceId)}</span>
 		{/each}
 		<span class="sp2"></span>
 		<span

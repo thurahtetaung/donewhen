@@ -169,6 +169,8 @@ export const api = {
 		const s = p.toString();
 		return request('GET', '/issues' + (s ? `?${s}` : ''));
 	},
+	resolveIssueLinks: (keys) => request('POST', '/issue-links/resolve', { keys }),
+	issueRelations: (id) => request('GET', `/issues/${encodeURIComponent(id)}/blockers`),
 	issue: (id) => request('GET', `/issues/${id}`),
 	createIssue: (b) => request('POST', '/issues', b),
 	updateIssue: (id, b) => request('PATCH', `/issues/${id}`, b),

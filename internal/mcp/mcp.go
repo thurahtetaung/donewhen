@@ -61,20 +61,7 @@ func (d *deps) reachable(ctx context.Context) ([]models.Membership, error) {
 	if err != nil {
 		return nil, err
 	}
-	all, err := d.store.ListMemberships(ctx, user.ID)
-	if err != nil {
-		return nil, err
-	}
-	if pin, pinned := auth.TokenPinFrom(ctx); pinned {
-		kept := all[:0]
-		for _, m := range all {
-			if m.ID == pin {
-				kept = append(kept, m)
-			}
-		}
-		all = kept
-	}
-	return all, nil
+	return d.mgr.ReachableWorkspaces(ctx, user.ID)
 }
 
 // named resolves an explicit `workspace` argument, proving membership (and
@@ -174,17 +161,28 @@ func (d *deps) scopeOne(ctx context.Context, req mcp.CallToolRequest, refs ...re
 		return false
 	}
 
+	var missingIssue error
 	for _, r := range refs {
 		if r.id == "" {
 			continue
 		}
-		var wsID string
-		var err error
 		if r.table == "" {
-			wsID, err = d.store.WorkspaceOfIssueRef(ctx, r.id)
-		} else {
-			wsID, err = d.store.WorkspaceOf(ctx, r.table, r.id)
+			loc, err := d.store.IssueLocation(ctx, "", r.id)
+			if errors.Is(err, store.ErrNotFound) {
+				if missingIssue == nil {
+					missingIssue = fmt.Errorf("%w: no ticket %q", err, r.id)
+				}
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			if !member(loc.WorkspaceID) {
+				return "", loc.AccessError()
+			}
+			return loc.WorkspaceID, nil
 		}
+		wsID, err := d.store.WorkspaceOf(ctx, r.table, r.id)
 		if err != nil {
 			continue // unknown reference: let the tool itself report it
 		}
@@ -194,6 +192,9 @@ func (d *deps) scopeOne(ctx context.Context, req mcp.CallToolRequest, refs ...re
 		return wsID, nil
 	}
 
+	if missingIssue != nil {
+		return "", missingIssue
+	}
 	switch len(ms) {
 	case 0:
 		return "", auth.ErrNoWorkspace
@@ -355,16 +356,28 @@ func criteriaItems(req mcp.CallToolRequest) ([]store.CriterionInput, error) {
 	return out, nil
 }
 
-// resolveIssueRef accepts a uuid or a human key (K-42) and returns the issue
-// from within one workspace.
+// resolveIssueRef accepts UUIDs, keys and workspace/key within the tool's scope.
 func (d *deps) resolveIssueRef(ctx context.Context, wsID, ref string) (models.Issue, error) {
-	if !isUUID(ref) {
-		// A human key. Falling through to GetIssue would compare it against a
-		// uuid column and surface a raw Postgres type error instead of a clean
-		// "not found" — which is what a key from another workspace looks like.
-		return d.store.GetIssueByKey(ctx, wsID, ref)
+	loc, err := d.store.IssueLocation(ctx, wsID, ref)
+	if errors.Is(err, store.ErrNotFound) {
+		return models.Issue{}, fmt.Errorf("%w: no ticket %q", err, ref)
 	}
-	return d.store.GetIssue(ctx, wsID, ref)
+	if err != nil {
+		return models.Issue{}, err
+	}
+	if loc.WorkspaceID != wsID {
+		members, err := d.reachable(ctx)
+		if err != nil {
+			return models.Issue{}, err
+		}
+		for _, member := range members {
+			if member.ID == loc.WorkspaceID {
+				return models.Issue{}, fmt.Errorf("%w: ticket %s belongs to workspace %q", store.ErrInvalid, loc.Key, loc.Workspace)
+			}
+		}
+		return models.Issue{}, loc.AccessError()
+	}
+	return d.store.GetIssue(ctx, wsID, loc.ID)
 }
 
 // isUUID reports the canonical 8-4-4-4-12 shape, which is how an id is told
@@ -453,13 +466,13 @@ func (d *deps) register(s *server.MCPServer) {
 		if err != nil {
 			return toolErr(err), nil
 		}
-		return jsonResult(is)
+		return d.issueResult(ctx, is)
 	})
 
 	// ---- save_issue (create or update) ----
 	s.AddTool(mcp.NewTool("save_issue",
 		mcp.WithDescription("Create a new issue (omit id) or update an existing one (pass id/key). "+
-			"Set 'state' to a status name to move it. Moving to 'In Review' or 'Done' is refused with "+
+			"Set 'state' to move the issue. Ready requires all blockers to be closed. Moving to 'In Review' or 'Done' is refused with "+
 			"criteria_incomplete (listing the unticked done-when items) or criteria_missing (no criteria set); "+
 			"tick them first, and there is no way to force it. Write the description in the ticket format in this "+
 			"server's instructions: Goal, numbered parts, Implementation notes, Acceptance tests, Out of scope."),
@@ -473,7 +486,9 @@ func (d *deps) register(s *server.MCPServer) {
 			mcp.Items(map[string]any{"type": "string"})),
 		mcp.WithString("reason", mcp.Description("Why the issue is blocked. Required when 'state' is Blocked; shown on the Blocked page (1-500 characters).")),
 		mcp.WithString("parent", mcp.Description("Parent issue key (e.g. DW-12) — makes this issue its sub-issue. Pass an empty string to remove the parent; omit 'parent' to leave it unchanged.")),
-		mcp.WithArray("blockedBy", mcp.Description("Keys of the tickets this one waits on (blocked by); replaces the list."),
+		mcp.WithArray("blockedBy", mcp.Description("Keys of tickets this one waits on. Keys or workspace/key from any accessible workspace. Replaces the list."),
+			mcp.Items(map[string]any{"type": "string"})),
+		mcp.WithArray("references", mcp.Description("See-also tickets from any accessible workspace, as keys or workspace/key. Replaces the list."),
 			mcp.Items(map[string]any{"type": "string"})),
 		actorDetailArg(),
 		wsArg(),
@@ -644,24 +659,27 @@ func (d *deps) handleSaveIssue(ctx context.Context, req mcp.CallToolRequest) (*m
 	}
 	ctx = store.WithActorDetail(ctx, req.GetString("agent", ""))
 
+	links, err := d.issueRelationInput(ctx, req)
+	if err != nil {
+		return toolErr(err), nil
+	}
+
 	if id == "" {
 		// create
 		is, err := d.svc.CreateIssue(ctx, wsID, store.IssueInput{
-			Title:         req.GetString("title", "Untitled"),
-			DescriptionMD: req.GetString("description", ""),
-			StateName:     req.GetString("state", ""),
-			ProjectID:     strp(req.GetString("project", "")),
-			ParentKey:     strp(req.GetString("parent", "")),
-			Priority:      req.GetInt("priority", 0),
-			LabelNames:    labels,
+			IssueRelationsInput: links,
+			Title:               req.GetString("title", "Untitled"),
+			DescriptionMD:       req.GetString("description", ""),
+			StateName:           req.GetString("state", ""),
+			ProjectID:           strp(req.GetString("project", "")),
+			ParentKey:           strp(req.GetString("parent", "")),
+			Priority:            req.GetInt("priority", 0),
+			LabelNames:          labels,
 		}, auth.ActorAI)
 		if err != nil {
 			return toolErr(err), nil
 		}
-		if res := d.saveBlockers(ctx, req, wsID, is.ID); res != nil {
-			return res, nil
-		}
-		return jsonResult(is)
+		return d.issueResult(ctx, is)
 	}
 
 	// update
@@ -669,7 +687,7 @@ func (d *deps) handleSaveIssue(ctx context.Context, req mcp.CallToolRequest) (*m
 	if err != nil {
 		return toolErr(err), nil
 	}
-	p := store.IssuePatch{}
+	p := store.IssuePatch{IssueRelationsInput: links}
 	args := req.GetArguments()
 	if v, ok := args["title"].(string); ok {
 		p.Title = &v
@@ -698,28 +716,75 @@ func (d *deps) handleSaveIssue(ctx context.Context, req mcp.CallToolRequest) (*m
 	if err != nil {
 		return toolErr(err), nil
 	}
-	if res := d.saveBlockers(ctx, req, wsID, is.ID); res != nil {
-		return res, nil
-	}
-	return jsonResult(is)
+	return d.issueResult(ctx, is)
 }
 
-// saveBlockers sets the "blocked by" list when the call names one. It
-// returns an error result to hand back, or nil.
-func (d *deps) saveBlockers(ctx context.Context, req mcp.CallToolRequest, wsID, issueID string) *mcp.CallToolResult {
-	if _, ok := req.GetArguments()["blockedBy"]; !ok {
-		return nil
+func (d *deps) issueRelationInput(ctx context.Context, req mcp.CallToolRequest) (store.IssueRelationsInput, error) {
+	in := store.IssueRelationsInput{
+		BlockedBy:  stringSlice(req, "blockedBy"),
+		References: stringSlice(req, "references"),
 	}
-	if _, err := d.store.SetBlockers(ctx, wsID, issueID, stringSlice(req, "blockedBy")); err != nil {
-		return mcp.NewToolResultError("saved, but its blockers were not: " + err.Error())
+	if in.BlockedBy == nil && in.References == nil {
+		return in, nil
 	}
-	return nil
+	members, err := d.reachable(ctx)
+	if err != nil {
+		return in, err
+	}
+	in.LinkWorkspaceIDs = make([]string, 0, len(members))
+	for _, member := range members {
+		in.LinkWorkspaceIDs = append(in.LinkWorkspaceIDs, member.ID)
+	}
+	return in, nil
+}
+
+type qualifiedIssue struct {
+	models.Issue
+	QualifiedKey string `json:"qualifiedKey"`
+}
+
+func (d *deps) issueResult(ctx context.Context, is models.Issue) (*mcp.CallToolResult, error) {
+	members, err := d.reachable(ctx)
+	if err != nil {
+		return toolErr(err), nil
+	}
+	ids := make([]string, 0, len(members))
+	slug := ""
+	for _, member := range members {
+		ids = append(ids, member.ID)
+		if member.ID == is.WorkspaceID {
+			slug = member.Slug
+		}
+	}
+	if slug == "" {
+		return toolErr(store.ErrNotMember), nil
+	}
+	relations, err := d.store.IssueRelations(ctx, is.WorkspaceID, is.ID, ids)
+	if err != nil {
+		return toolErr(err), nil
+	}
+	return jsonResult(struct {
+		qualifiedIssue
+		store.IssueRelations
+	}{qualifiedIssue{is, slug + "/" + is.Key}, relations})
 }
 
 // issueList renders issues as a list result: slim rows unless verbose.
 func (d *deps) issueList(ctx context.Context, req mcp.CallToolRequest, wsIDs []string, issues []models.Issue, limit int) (*mcp.CallToolResult, error) {
+	members, err := d.reachable(ctx)
+	if err != nil {
+		return toolErr(err), nil
+	}
+	slugs := make(map[string]string, len(members))
+	for _, member := range members {
+		slugs[member.ID] = member.Slug
+	}
 	if req.GetBool("verbose", false) {
-		return jsonResult(page("issues", issues, limit))
+		rows := make([]qualifiedIssue, 0, len(issues))
+		for _, issue := range issues {
+			rows = append(rows, qualifiedIssue{issue, slugs[issue.WorkspaceID] + "/" + issue.Key})
+		}
+		return jsonResult(page("issues", rows, limit))
 	}
 	states, err := d.store.ListStatesAcross(ctx, wsIDs)
 	if err != nil {
@@ -729,7 +794,11 @@ func (d *deps) issueList(ctx context.Context, req mcp.CallToolRequest, wsIDs []s
 	for _, st := range states {
 		names[st.ID] = st.Name
 	}
-	return jsonResult(page("issues", issueRows(issues, names), limit))
+	rows := issueRows(issues, names)
+	for i := range rows {
+		rows[i].QualifiedKey = slugs[issues[i].WorkspaceID] + "/" + issues[i].Key
+	}
+	return jsonResult(page("issues", rows, limit))
 }
 
 // argString returns the string argument only when the caller actually sent the

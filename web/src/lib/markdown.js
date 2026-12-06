@@ -1,7 +1,7 @@
 // Render markdown to HTML and mermaid code fences to SVG.
 import { marked } from 'marked';
 import { safeLinkHref, LINK_REL } from './url.js';
-import { splitIssueKeys, usablePrefix } from './issuekeys.js';
+import { issueHref, issueLinkLabel, issueLinkTitle, splitIssueKeys, splitIssueRefs, usablePrefix } from './issuekeys.js';
 
 let mermaidPromise;
 let mermaidCounter = 0;
@@ -43,19 +43,31 @@ marked.setOptions({ gfm: true, breaks: true });
 // code, links, autolinks and e-mail addresses are already their own tokens:
 // only plain text is searched, with the rule in issuekeys.js. Text inside a
 // link stays plain so links never nest.
-function linkIssueKeys(prefix) {
+function linkIssueKeys(prefix, { links, collect, workspaceId }) {
 	return (token) => {
 		if (token.type === 'link') return markInLink(token.tokens);
 		// Inline text has no child tokens; its text is already escaped HTML.
 		if (token.type !== 'text' || token.tokens || token.inLink) return;
-		const parts = splitIssueKeys(token.text, prefix);
+		const parts = links || collect ? splitIssueRefs(token.text) : splitIssueKeys(token.text, prefix);
 		if (!parts.some((p) => p.kind === 'key')) return;
 		token.text = parts
-			.map((p) =>
-				p.kind === 'key'
-					? `<a class="issue-key" href="/issue/${encodeURIComponent(p.text)}">${p.text}</a>`
-					: p.text
-			)
+			.map((p) => {
+				if (p.kind !== 'key') return p.text;
+				collect?.add(p.text);
+				const link = links?.[p.text];
+				if (link?.noAccess) {
+					return `<span class="issue-key">${escapeHtml(issueLinkLabel(link, workspaceId))}</span>`;
+				}
+				if (link) {
+					const badge = link.workspaceId === workspaceId ? '' : ` <span class="issue-workspace">· ${escapeHtml(link.workspace)}</span>`;
+					const title = escapeHtml(issueLinkTitle(link, workspaceId)).replace(/"/g, '&quot;');
+					return `<a class="issue-key" href="${issueHref(link.key)}" title="${title}">${escapeHtml(link.key)}${badge}</a>`;
+				}
+				if (prefix && p.text.startsWith(prefix + '-') && /^[1-9]\d*$/.test(p.text.slice(prefix.length + 1))) {
+					return `<a class="issue-key" href="${issueHref(p.text)}">${p.text}</a>`;
+				}
+				return p.text;
+			})
 			.join('');
 	};
 }
@@ -70,9 +82,9 @@ function markInLink(tokens) {
 }
 
 // renderMarkdown returns HTML with mermaid blocks left as <pre data-mermaid>
-// placeholders that renderMermaid() then upgrades to SVG. Keys with keyPrefix
-// (the active workspace's) become links to their issue.
-export function renderMarkdown(src, keyPrefix = '') {
+// placeholders that renderMermaid() then upgrades to SVG. The caller can
+// collect prose key candidates and supply their resolved links.
+export function renderMarkdown(src, keyPrefix = '', options = {}) {
 	if (!src) return '';
 	const prefix = usablePrefix(keyPrefix);
 	const renderer = new marked.Renderer();
@@ -104,7 +116,8 @@ export function renderMarkdown(src, keyPrefix = '') {
 		}
 		return String(origLink(...args)).replace(/^<a /, `<a rel="${LINK_REL}" `);
 	};
-	return marked.parse(src, prefix ? { renderer, walkTokens: linkIssueKeys(prefix) } : { renderer });
+	const linkKeys = prefix || options.links || options.collect;
+	return marked.parse(src, linkKeys ? { renderer, walkTokens: linkIssueKeys(prefix, options) } : { renderer });
 }
 
 function escapeHtml(s) {

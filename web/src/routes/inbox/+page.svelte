@@ -1,7 +1,8 @@
 <script>
 	import { onMount, tick } from 'svelte';
 	import { get } from 'svelte/store';
-	import { aiName, states, projectById, inboxCount, inboxTotal, refreshInbox, blockLinks, issues, openBlockersByIssue } from '$lib/store.js';
+	import { issueLinkLabel } from '$lib/issuekeys.js';
+	import { aiName, states, projectById, inboxCount, inboxTotal, refreshInbox, blockLinks, activeWorkspace } from '$lib/store.js';
 	import { api } from '$lib/api.js';
 	import { openIssue, onLive, paletteOpen, quickCapture, showToast, dismissToast } from '$lib/ui.js';
 	import { isTypingTarget } from '$lib/shortcuts.js';
@@ -133,9 +134,8 @@
 	}
 
 	function blockedByKeyFor(issueId) {
-		const ids = openBlockersByIssue(get(blockLinks))[issueId];
-		if (!ids || !ids.length) return '';
-		return get(issues).find((i) => i.id === ids[0])?.key || '';
+		const link = $blockLinks.find((l) => l.issueId === issueId && !l.done);
+		return link ? issueLinkLabel(link.blocker, $activeWorkspace?.id) : '';
 	}
 
 	function clampSelection() {

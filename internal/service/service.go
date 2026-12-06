@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"log"
 
 	"github.com/johnreginald/donewhen/internal/events"
 	"github.com/johnreginald/donewhen/internal/models"
@@ -71,6 +72,9 @@ func (s *Service) CreateIssue(ctx context.Context, wsID string, in store.IssueIn
 		Issue:         &is,
 		To:            s.statePtr(ctx, wsID, is.StateID),
 	})
+	if len(in.BlockedBy) != 0 {
+		s.publishLinkChanges(wsID, is.ID, actor, true, s.linkedWorkspaces(ctx, wsID, is.ID))
+	}
 	return is, nil
 }
 
@@ -83,6 +87,10 @@ func (s *Service) UpdateIssue(ctx context.Context, wsID, id string, p store.Issu
 	p.GateOut = &gate
 	p.BeforeOut = &before
 	p.Actor = actor
+	var linkedBefore []string
+	if p.BlockedBy != nil {
+		linkedBefore = s.linkedWorkspaces(ctx, wsID, id)
+	}
 	snapshot, err := s.Store.SnapshotActor(ctx, wsID, actor)
 	if err != nil {
 		return models.Issue{}, err
@@ -110,7 +118,32 @@ func (s *Service) UpdateIssue(ctx context.Context, wsID, id string, p store.Issu
 			Issue:         &is,
 		})
 	}
+	if p.BlockedBy != nil || before.StateID != is.StateID || before.Title != is.Title {
+		s.publishLinkChanges(wsID, id, actor, p.BlockedBy != nil, append(linkedBefore, s.linkedWorkspaces(ctx, wsID, id)...))
+	}
 	return is, nil
+}
+
+func (s *Service) linkedWorkspaces(ctx context.Context, wsID, issueID string) []string {
+	ids, err := s.Store.LinkedWorkspaces(ctx, wsID, issueID)
+	if err != nil {
+		log.Printf("issue links: %v", err)
+	}
+	return ids
+}
+
+func (s *Service) publishLinkChanges(wsID, issueID, actor string, local bool, others []string) {
+	if local {
+		s.Bus.Publish(events.Event{Type: events.IssueBlockers, WorkspaceID: wsID, IssueID: issueID, Actor: actor})
+	}
+	seen := make(map[string]bool)
+	for _, id := range others {
+		if !seen[id] {
+			// Other boards only need to refetch their link summaries.
+			s.Bus.Publish(events.Event{Type: events.IssueBlockers, WorkspaceID: id})
+			seen[id] = true
+		}
+	}
 }
 
 // IssueChanged publishes issue.updated with a fresh read, for edits made
@@ -133,6 +166,7 @@ func (s *Service) IssueChanged(ctx context.Context, wsID, issueID, actor string)
 // DeleteIssue removes an issue and publishes issue.deleted.
 func (s *Service) DeleteIssue(ctx context.Context, wsID, id string, actor string) error {
 	before, _ := s.Store.GetIssue(ctx, wsID, id) // snapshot for the record
+	linked := s.linkedWorkspaces(ctx, wsID, id)
 	if err := s.Store.DeleteIssue(ctx, wsID, id); err != nil {
 		return err
 	}
@@ -140,6 +174,7 @@ func (s *Service) DeleteIssue(ctx context.Context, wsID, id string, actor string
 	s.Bus.Publish(events.Event{
 		Type: events.IssueDeleted, WorkspaceID: wsID, Actor: actor, ActorSnapshot: snapshot, IssueID: id,
 	})
+	s.publishLinkChanges(wsID, id, actor, false, linked)
 	s.logActivity(ctx, wsID, models.Activity{
 		IssueKey: before.Key, IssueTitle: before.Title, Actor: actor, ActorSnapshot: snapshot, Kind: "deleted",
 	})

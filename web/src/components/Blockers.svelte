@@ -1,53 +1,44 @@
 <script>
-	// "Blocked by" on a ticket: the tickets it waits on, each with its state,
-	// removable on hover, and a picker to add one.
-	// Also lists, read-only, the tickets this one blocks.
-	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { api } from '$lib/api.js';
-	import { issues, states } from '$lib/store.js';
-	import { onLive, showToast } from '$lib/ui.js';
+	import { allIssues, states } from '$lib/store.js';
+	import { issueHref, issueLinkLabel, issueLinkTitle } from '$lib/issuekeys.js';
+	import { showToast } from '$lib/ui.js';
 	import StateIcon from './StateIcon.svelte';
 	import { Plus, X } from '@lucide/svelte';
 
-	let { issue, which = 'blockedBy' } = $props();
-	let data = $state({ blockedBy: [], blocking: [] });
+	let { issue, list = [], which = 'blockedBy', onchanged } = $props();
 	let adding = $state(false);
+	let saving = $state(false);
 	let query = $state('');
 	let inputEl = $state(null);
 
-	const list = $derived(data[which] || []);
-	const stateOf = (b) => $states.find((s) => s.name === b.state);
-
-	async function load() {
-		data = (await api.get(`/issues/${issue.key}/blockers`).catch(() => null)) || data;
-	}
-	onMount(load);
-	onMount(() =>
-		onLive((ev) => {
-			if (ev?.type === 'issue.blockers' || ev?.type === 'issue.state_changed') load();
-		})
-	);
+	const editable = $derived(which !== 'blocking');
+	const stateOf = (b) => b.workspaceId === issue.workspaceId ? $states.find((s) => s.name === b.state) : null;
 
 	async function save(keys) {
+		if (saving) return;
+		saving = true;
 		try {
-			data = await api.put(`/issues/${issue.key}/blockers`, { blockedBy: keys });
+			await api.updateIssue(issue.id, { [which]: keys });
+			await onchanged();
 		} catch (e) {
 			showToast(e.message, 'error');
+		} finally {
+			saving = false;
 		}
 	}
-	const remove = (key) => save(data.blockedBy.map((b) => b.key).filter((k) => k !== key));
+	const remove = (key) => save(list.map((b) => b.key).filter((k) => k !== key));
 	function add(key) {
 		adding = false;
 		query = '';
-		if (!data.blockedBy.some((b) => b.key === key)) save([...data.blockedBy.map((b) => b.key), key]);
+		if (!list.some((b) => b.key === key)) save([...list.map((b) => b.key), key]);
 	}
 
 	const q = $derived(query.trim().toLowerCase());
 	const matches = $derived(
 		q
-			? $issues
-					.filter((i) => i.id !== issue.id && !data.blockedBy.some((b) => b.id === i.id))
+			? $allIssues
+					.filter((i) => i.id !== issue.id && !list.some((b) => b.id === i.id))
 					.filter((i) => i.key.toLowerCase().includes(q) || i.title.toLowerCase().includes(q))
 					.slice(0, 8)
 			: []
@@ -62,27 +53,31 @@
 			query = '';
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
-			if (matches[0]) add(matches[0].key);
-			else if (/^[A-Za-z][A-Za-z0-9]*-\d+$/.test(query.trim())) add(query.trim().toUpperCase());
+			const ref = query.trim();
+			if (/^(?:[A-Za-z0-9][A-Za-z0-9-]*\/)?[A-Za-z][A-Za-z0-9]*-\d+$/.test(ref)) add(ref);
+			else if (matches[0]) add(matches[0].key);
 		}
 	}
 </script>
 
 <div class="bl">
 	{#each list as b (b.id)}
-		<span class="chip" class:done={b.done} class:review={b.state === 'In Review'} title="{b.key} · {b.title} — {b.state}">
-			<button class="go" onclick={() => goto('/issue/' + b.key)}>
-				<StateIcon category={stateOf(b)?.category || b.category} color={stateOf(b)?.color} />
-				<span class="k">{b.key}</span>
-			</button>
-			{#if which === 'blockedBy'}
-				<button class="x" onclick={() => remove(b.key)} aria-label="Remove {b.key}"><X size={11} strokeWidth={2.4} /></button>
+		<span class="chip" class:hard={which !== 'references'} class:done={b.done} class:review={b.state === 'In Review'} title={issueLinkTitle(b, issue.workspaceId)}>
+			{#if b.noAccess}
+				<span class="go"><span class="k">{issueLinkLabel(b, issue.workspaceId)}</span></span>
+			{:else}
+				<a class="go" href={issueHref(b.key)}>
+					{#if b.category}<StateIcon category={b.category} color={stateOf(b)?.color} />{/if}
+					<span class="k">{issueLinkLabel(b, issue.workspaceId)}</span>
+					<span class="link-title">{b.title}</span>
+				</a>
+			{/if}
+			{#if editable}
+				<button class="x" disabled={saving} onclick={() => remove(b.key)} aria-label="Remove {b.key}"><X size={11} strokeWidth={2.4} /></button>
 			{/if}
 		</span>
-	{:else}
-		{#if which === 'blocking'}<span class="none">—</span>{/if}
 	{/each}
-	{#if which === 'blockedBy'}
+	{#if editable}
 		<span class="add">
 			{#if adding}
 				<input class="input" bind:this={inputEl} bind:value={query} onkeydown={onKey} onblur={() => setTimeout(() => (adding = false), 150)}
@@ -95,7 +90,7 @@
 					</div>
 				{/if}
 			{:else}
-				<button class="addbtn" onclick={open}><Plus size={12} strokeWidth={2.4} />blocker</button>
+				<button class="addbtn" disabled={saving} onclick={open}><Plus size={12} strokeWidth={2.4} />{which === 'references' ? 'reference' : 'blocker'}</button>
 			{/if}
 		</span>
 	{/if}
@@ -111,9 +106,12 @@
 	.chip {
 		display: inline-flex;
 		align-items: center;
-		border: 1px solid color-mix(in srgb, var(--st-blocked) 40%, var(--line));
+		border: 1px solid var(--line);
 		border-radius: var(--r-sm);
 		background: var(--surface);
+	}
+	.chip.hard {
+		border-color: color-mix(in srgb, var(--st-blocked) 40%, var(--line));
 	}
 	.chip.review {
 		border-color: color-mix(in srgb, var(--st-done) 40%, var(--line));
@@ -130,6 +128,8 @@
 		border: none;
 		padding: 2px 7px;
 		color: var(--ink);
+		min-width: 0;
+		text-decoration: none;
 	}
 	.k {
 		font-family: var(--mono);
@@ -154,9 +154,11 @@
 	.x:hover {
 		color: var(--danger);
 	}
-	.none {
-		color: var(--ink-3);
+	.link-title {
 		font-size: var(--t-sm);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.add {
 		position: relative;

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -53,27 +54,22 @@ func (s *Store) blockedReasonTx(ctx context.Context, tx pgx.Tx, issueID, stateID
 }
 
 // ListBlocked returns every Blocked issue in the workspace, oldest blocked
-// first, with the reason it was given and the issues it still waits on.
-func (s *Store) ListBlocked(ctx context.Context, wsID string) ([]models.BlockedItem, error) {
+// first, with the reason it was given, the name of the actor who moved it and
+// the issues it still waits on.
+func (s *Store) ListBlocked(ctx context.Context, wsID string, visible ...string) ([]models.BlockedItem, error) {
+	const lastMove = `SELECT %s FROM activity a
+		WHERE a.issue_id = i.id AND a.kind = 'state_changed' AND a.to_val = 'Blocked'
+		ORDER BY a.created_at DESC LIMIT 1`
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+issueCols+`,
-			coalesce(move.created_at, i.updated_at) AS since,
-			coalesce(move.actor, 'human'), move.actor_name, move.actor_detail,
+			coalesce((`+strings.Replace(lastMove, "%s", "a.created_at", 1)+`), i.updated_at) AS since,
+			coalesce((`+strings.Replace(lastMove, "%s", "a.actor", 1)+`), 'human') AS actor,
+			(`+strings.Replace(lastMove, "%s", "a.actor_name", 1)+`) AS actor_name,
+			(`+strings.Replace(lastMove, "%s", "a.actor_detail", 1)+`) AS actor_detail,
 			coalesce((SELECT c.body_md FROM comments c
 				WHERE c.issue_id = i.id AND c.kind = 'blocked_reason'
-				ORDER BY c.created_at DESC LIMIT 1), '') AS reason,
-			ARRAY(SELECT b.key FROM issue_blockers ib
-				JOIN issues b ON b.id = ib.blocker_id
-				JOIN workflow_states bs ON bs.id = b.state_id
-				WHERE ib.issue_id = i.id AND bs.category NOT IN ('completed', 'canceled')
-				ORDER BY b.number) AS waiting_on
+				ORDER BY c.created_at DESC LIMIT 1), '') AS reason
 		`+issueFrom+`
-		LEFT JOIN LATERAL (
-			SELECT a.created_at, a.actor, a.actor_name, a.actor_detail
-			FROM activity a WHERE a.issue_id = i.id AND a.workspace_id = i.workspace_id
-			  AND a.kind = 'state_changed' AND a.to_val = 'Blocked'
-			ORDER BY a.created_at DESC, a.id DESC LIMIT 1
-		) move ON true
 		WHERE i.workspace_id = $1
 		  AND i.state_id IN (SELECT id FROM workflow_states WHERE workspace_id = $1 AND lower(name) = 'blocked')
 		ORDER BY since ASC`, wsID)
@@ -86,23 +82,44 @@ func (s *Store) ListBlocked(ctx context.Context, wsID string) ([]models.BlockedI
 	var issues []models.Issue
 	for rows.Next() {
 		var is models.Issue
-		var item models.BlockedItem
-		if err := rows.Scan(append(issueDest(&is), &item.Since, &item.Actor, &item.ActorName, &item.ActorDetail, &item.Reason, &item.WaitingOn)...); err != nil {
+		var since time.Time
+		var actor, reason string
+		var actorName, actorDetail *string
+		if err := rows.Scan(append(issueDest(&is), &since, &actor, &actorName, &actorDetail, &reason)...); err != nil {
 			return nil, err
 		}
 		issues = append(issues, is)
+		item := models.BlockedItem{Issue: is, Reason: reason, Since: since, Actor: actor}
+		item.ActorName = actorName
+		item.ActorDetail = actorDetail
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
 	if _, err := s.attachLabels(ctx, issues); err != nil {
 		return nil, err
 	}
+	if len(items) == 0 {
+		return items, nil
+	}
+	links, err := s.ListBlockLinks(ctx, wsID, visible...)
+	if err != nil {
+		return nil, err
+	}
+	waiting := make(map[string][]models.IssueLink)
+	for _, link := range links {
+		if !link.Done {
+			waiting[link.IssueID] = append(waiting[link.IssueID], link.Blocker)
+		}
+	}
 	for i := range items {
 		items[i].Issue = issues[i]
-		if items[i].WaitingOn == nil {
-			items[i].WaitingOn = []string{}
+		items[i].WaitingOnLinks = append([]models.IssueLink{}, waiting[items[i].ID]...)
+		items[i].WaitingOn = make([]string, 0, len(items[i].WaitingOnLinks))
+		for _, link := range items[i].WaitingOnLinks {
+			items[i].WaitingOn = append(items[i].WaitingOn, link.Key)
 		}
 	}
 	return items, nil

@@ -340,3 +340,20 @@ func (m *Manager) ClearCookie() *http.Cookie {
 		MaxAge:   -1,
 	}
 }
+
+// ReachableWorkspaces applies the token pin to the account's memberships.
+func (m *Manager) ReachableWorkspaces(ctx context.Context, userID string) ([]models.Membership, error) {
+	all, err := m.Store.ListMemberships(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if pin, pinned := TokenPinFrom(ctx); pinned {
+		for _, member := range all {
+			if member.ID == pin {
+				return []models.Membership{member}, nil
+			}
+		}
+		return nil, nil
+	}
+	return all, nil
+}

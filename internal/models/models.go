@@ -132,6 +132,17 @@ type Issue struct {
 	LastActorDetail *string `json:"lastActorDetail"`
 }
 
+// IssueLink is the summary a caller can see for a linked ticket.
+type IssueLink struct {
+	ID           string `json:"id"`
+	Key          string `json:"key"`
+	WorkspaceID  string `json:"workspaceId"`
+	Workspace    string `json:"workspace"`
+	QualifiedKey string `json:"qualifiedKey"`
+	Title        string `json:"title,omitempty"`
+	NoAccess     bool   `json:"noAccess,omitempty"`
+}
+
 // InboxItem is a "needs review" entry — an issue the AI moved to In Review —
 // with a small summary for the review card.
 type InboxItem struct {
@@ -144,10 +155,11 @@ type InboxItem struct {
 // BlockedItem is a Blocked issue with why it is blocked, for the Blocked page.
 type BlockedItem struct {
 	Issue
-	Reason    string    `json:"reason"`    // latest blocked_reason comment
-	Since     time.Time `json:"since"`     // when it last moved into Blocked
-	Actor     string    `json:"actor"`     // human | ai: who moved it there
-	WaitingOn []string  `json:"waitingOn"` // keys of "blocked by" issues not yet Done
+	Reason         string      `json:"reason"` // latest blocked_reason comment
+	Since          time.Time   `json:"since"`  // when it last moved into Blocked
+	Actor          string      `json:"actor"`  // human | ai: who moved it there
+	WaitingOnLinks []IssueLink `json:"waitingOnLinks"`
+	WaitingOn      []string    `json:"waitingOn"` // keys of "blocked by" issues not yet Done
 	ActorSnapshot
 }
 

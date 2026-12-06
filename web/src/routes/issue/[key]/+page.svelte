@@ -1,12 +1,12 @@
 <script>
 	import { onMount } from 'svelte';
-	import { aiName, activeWorkspace } from '$lib/store.js';
+	import { get } from 'svelte/store';
+	import { aiName, activeWorkspace, switchWorkspace, states, projects, archivedProjects, unarchiveProject } from '$lib/store.js';
 	import { gateFailure } from '$lib/gate.js';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { api } from '$lib/api.js';
 	import { safeHref } from '$lib/url.js';
-	import { states, projects, archivedProjects, blockLinks, unarchiveProject } from '$lib/store.js';
 	import { onLive, showToast, blockedReasonFor } from '$lib/ui.js';
 	import Markdown from '$components/Markdown.svelte';
 	import InlineCode from '$components/InlineCode.svelte';
@@ -22,10 +22,11 @@
 	import { actorLabel, rel } from '$lib/format.js';
 
 	let issue = $state(null);
-	let notFound = $state(false);
+	let notFound = $state('');
 	let loading = $state(false);
 	let pane = $state('task'); // which half a narrow window shows
-	const blocksCount = $derived(issue ? $blockLinks.filter((l) => l.blockerId === issue.id).length : 0);
+	let relations = $state(null);
+	let relationsSeq = 0;
 	let docs = $state([]);
 	let children = $state([]);
 	let parent = $state(null);
@@ -113,8 +114,9 @@
 	async function load(key) {
 		const seq = ++loadSeq;
 		loading = true;
-		notFound = false;
+		notFound = '';
 		issue = null;
+		relations = null;
 		confirmDel = false;
 		editingDesc = false;
 		editingTitle = false;
@@ -130,7 +132,7 @@
 			if (seq !== loadSeq) return; // a newer navigation has since started
 			loading = false;
 			if (e.status === 404) {
-				notFound = true;
+				notFound = e.message;
 			} else {
 				showToast('Load failed: ' + e.message, 'error');
 				goto('/board');
@@ -139,13 +141,36 @@
 		}
 		if (seq !== loadSeq) return; // stale: a newer key was requested meanwhile
 
+		if (fresh.workspaceId !== get(activeWorkspace)?.id) {
+			await switchWorkspace(fresh.workspaceId);
+			if (seq !== loadSeq) return;
+			if (fresh.workspaceId !== get(activeWorkspace)?.id) {
+				loading = false;
+				goto('/board');
+				return;
+			}
+		}
+
 		issue = fresh;
 		titleDraft = issue.title;
 		descDraft = issue.descriptionMd || '';
 		descEditBase = issue.updatedAt;
 		loading = false;
 
-		await loadSecondary(issue, seq);
+		await Promise.all([loadSecondary(issue, seq), loadRelations()]);
+	}
+
+	// A manual workspace switch leaves this issue's detail page.
+	$effect(() => {
+		if (issue && $activeWorkspace?.id !== issue.workspaceId) goto('/board');
+	});
+
+	async function loadRelations() {
+		if (!issue) return;
+		const issueId = issue.id;
+		const seq = ++relationsSeq;
+		const result = await api.issueRelations(issueId).catch(() => null);
+		if (result && seq === relationsSeq && issue?.id === issueId) relations = result;
 	}
 
 	// Secondary reads — docs, children, parent, criteria, commits. None of these
@@ -200,8 +225,12 @@
 
 	onMount(() =>
 		onLive((ev) => {
+			if (!issue) return;
+			if (['issue.blockers', 'issue.state_changed', 'issue.deleted', 'issue.updated'].includes(ev.type)) {
+				loadRelations();
+			}
 			const id = ev.issue?.id || ev.issueId;
-			if (!issue || id !== issue.id) return;
+			if (id !== issue.id) return;
 			if (ev.type === 'issue.deleted') {
 				showToast(`${issue.key} was deleted`, 'error');
 				goto('/board');
@@ -456,14 +485,20 @@
 			</span>
 		</div>
 	{/if}
-	<div class="prow top">
-		<span class="plabel">Blocked by</span>
-		<span class="pval">{#key issue.id}<Blockers {issue} />{/key}</span>
-	</div>
-	{#if blocksCount}
+	{#if relations}
+		<div class="prow top">
+			<span class="plabel">Blocked by</span>
+			<span class="pval">{#key issue.id}<Blockers {issue} list={relations.blockedBy} onchanged={loadRelations} />{/key}</span>
+		</div>
+		{#if relations.blocking?.length}
+			<div class="prow">
+				<span class="plabel">Blocks</span>
+				<span class="pval">{#key issue.id}<Blockers {issue} which="blocking" list={relations.blocking} />{/key}</span>
+			</div>
+		{/if}
 		<div class="prow">
-			<span class="plabel">Blocks</span>
-			<span class="pval">{#key issue.id}<Blockers {issue} which="blocking" />{/key}</span>
+			<span class="plabel">See also</span>
+			<span class="pval">{#key issue.id}<Blockers {issue} which="references" list={relations.references} onchanged={loadRelations} />{/key}</span>
 		</div>
 	{/if}
 {/snippet}
@@ -473,7 +508,7 @@
 		<div class="nf-card">
 			<div class="nf-code">404 · {$page.params.key}</div>
 			<div class="nf-title">Issue not found</div>
-			<div class="nf-body">It doesn't exist, or you don't have access to it in this workspace.</div>
+			<div class="nf-body">{notFound}</div>
 			<button class="btn sd" onclick={() => goto('/board')}>Back to board</button>
 		</div>
 	</div>

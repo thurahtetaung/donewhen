@@ -5,28 +5,31 @@
 	// buttons to zoom. Hover a ticket to see its chain — what it waits on in
 	// amber, what it unblocks in blue — click to pin it and see the detail,
 	// double-click to open it.
-	import { onMount, tick } from 'svelte';
-	import { api } from '$lib/api.js';
-	import { visibleIssues, states, blockLinks, projects } from '$lib/store.js';
+	import { tick } from 'svelte';
+	import { visibleIssues, allIssues, activeWorkspace, states, blockLinks, projects } from '$lib/store.js';
+	import { issueLinkLabel, issueLinkTitle } from '$lib/issuekeys.js';
 	import { openIssue } from '$lib/ui.js';
 	import StateIcon from './StateIcon.svelte';
 	import { Lock, GitFork, Plus, Minus, Maximize, X, ArrowRight, Box } from '@lucide/svelte';
 
-	let allIssues = $state([]); // for blockers outside the current view
 	let showUnlinked = $state(false);
 	let hover = $state('');
 	let pinned = $state('');
-	onMount(async () => (allIssues = (await api.issues().catch(() => [])) || []));
 
 	const W = 240, H = 96, COLGAP = 96, ROWGAP = 16, PAD = 28, HEAD = 34;
 
 	const graph = $derived.by(() => {
 		const inView = new Map($visibleIssues.map((i) => [i.id, i]));
-		const byId = new Map(allIssues.map((i) => [i.id, i]));
+		const byId = new Map($allIssues.map((i) => [i.id, i]));
 		for (const [id, i] of inView) byId.set(id, i);
 		const edges = $blockLinks.filter((l) => inView.has(l.issueId) || inView.has(l.blockerId));
 		const ids = new Set();
-		for (const e of edges) (ids.add(e.issueId), ids.add(e.blockerId));
+		for (const e of edges) {
+			ids.add(e.issueId);
+			ids.add(e.blockerId);
+			if (!byId.has(e.issueId)) byId.set(e.issueId, e.issue);
+			if (!byId.has(e.blockerId)) byId.set(e.blockerId, { ...e.blocker, done: e.done });
+		}
 		if (showUnlinked) for (const id of inView.keys()) ids.add(id);
 		const nodes = [...ids].map((id) => byId.get(id)).filter(Boolean);
 
@@ -54,13 +57,13 @@
 		// Order each column by where its blockers sit, so edges cross less.
 		const rowOf = new Map();
 		cols.forEach((col, c) => {
-			if (c === 0) col.sort((a, b) => (a.projectId || '').localeCompare(b.projectId || '') || a.number - b.number);
+			if (c === 0) col.sort((a, b) => (a.projectId || '').localeCompare(b.projectId || '') || a.key.localeCompare(b.key, undefined, { numeric: true }));
 			else {
 				const bary = (n) => {
 					const ps = preds.get(n.id).filter((p) => rowOf.has(p));
 					return ps.length ? ps.reduce((s, p) => s + rowOf.get(p), 0) / ps.length : 1e9;
 				};
-				col.sort((a, b) => bary(a) - bary(b) || a.number - b.number);
+				col.sort((a, b) => bary(a) - bary(b) || a.key.localeCompare(b.key, undefined, { numeric: true }));
 			}
 			col.forEach((n, r) => rowOf.set(n.id, r));
 		});
@@ -265,21 +268,21 @@
 						class:focus={n.id === focus}
 						class:up={chain?.up.has(n.id)}
 						class:down={chain?.down.has(n.id)}
-						class:done={st?.category === 'completed' || st?.category === 'canceled'}
+						class:done={n.done || st?.category === 'completed' || st?.category === 'canceled'}
 						style:left="{p.x}px"
 						style:top="{p.y}px"
 						style:width="{W}px"
 						style:height="{H}px"
 						style:--st={st?.color || 'var(--line-strong)'}
 						onclick={() => select(n)}
-						ondblclick={() => openIssue(n.key)}
+						ondblclick={() => !n.noAccess && openIssue(n.key)}
 						onmouseenter={() => (hover = n.id)}
 						onmouseleave={() => (hover = '')}
-						title="{n.key} · {n.title}"
+						title={issueLinkTitle(n, $activeWorkspace?.id)}
 					>
 						<span class="top">
 							<StateIcon category={st?.category} color={st?.color} />
-							<span class="key">{n.key}</span>
+							<span class="key">{issueLinkLabel(n, $activeWorkspace?.id)}</span>
 							<span class="stn">{st?.name || ''}</span>
 							{#if waits}<span class="lock" title="{waits} blocker{waits === 1 ? '' : 's'} still open"><Lock size={10} strokeWidth={2.4} />{waits}</span>{/if}
 						</span>
@@ -302,10 +305,10 @@
 				{@const n = pinnedNode}
 				{@const st = stOf(n)}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="panel" onmousedown={(e) => e.stopPropagation()} role="dialog" tabindex="-1" aria-label="{n.key} detail">
+				<div class="panel" onmousedown={(e) => e.stopPropagation()} role="dialog" tabindex="-1" aria-label="{issueLinkLabel(n, $activeWorkspace?.id)} detail">
 					<div class="ph">
 						<StateIcon category={st?.category} color={st?.color} />
-						<span class="key">{n.key}</span>
+						<span class="key">{issueLinkLabel(n, $activeWorkspace?.id)}</span>
 						<span class="stn">{st?.name || ''}</span>
 						<button class="x" onclick={() => (pinned = '')} aria-label="Close"><X size={14} /></button>
 					</div>
@@ -316,7 +319,7 @@
 							{@const b = nodeById(id)}
 							{#if b}
 								<button class="rel" onclick={() => (pinned = b.id)}>
-									<StateIcon category={stOf(b)?.category} color={stOf(b)?.color} /><span class="key">{b.key}</span><span class="rt">{b.title}</span>
+									<StateIcon category={stOf(b)?.category} color={stOf(b)?.color} /><span class="key">{issueLinkLabel(b, $activeWorkspace?.id)}</span><span class="rt">{b.title}</span>
 								</button>
 							{/if}
 						{:else}<div class="none">Nothing — it can start now.</div>{/each}
@@ -327,7 +330,7 @@
 							{@const d = nodeById(id)}
 							{#if d}
 								<button class="rel" onclick={() => (pinned = d.id)}>
-									<StateIcon category={stOf(d)?.category} color={stOf(d)?.color} /><span class="key">{d.key}</span><span class="rt">{d.title}</span>
+									<StateIcon category={stOf(d)?.category} color={stOf(d)?.color} /><span class="key">{issueLinkLabel(d, $activeWorkspace?.id)}</span><span class="rt">{d.title}</span>
 								</button>
 							{/if}
 						{:else}<div class="none">Nothing waits on it.</div>{/each}
@@ -335,7 +338,7 @@
 					{#if chain}
 						<div class="chainsum">{chain.up.size} upstream · {chain.down.size} downstream in total</div>
 					{/if}
-					<button class="btn primary sm open" onclick={() => openIssue(n.key)}>Open task <ArrowRight size={13} /></button>
+					{#if !n.noAccess}<button class="btn primary sm open" onclick={() => openIssue(n.key)}>Open task <ArrowRight size={13} /></button>{/if}
 				</div>
 			{/if}
 		</div>

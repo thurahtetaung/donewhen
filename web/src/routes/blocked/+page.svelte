@@ -10,6 +10,7 @@
 	import { actorInitial, actorLabel } from '$lib/format.js';
 	import { openIssue, showToast, onLive } from '$lib/ui.js';
 	import { rel } from '$lib/format.js';
+	import { groupIssueLinks, issueHref, issueLinkTitle } from '$lib/issuekeys.js';
 	import PageHeader from '$components/PageHeader.svelte';
 	import StateIcon from '$components/StateIcon.svelte';
 
@@ -38,7 +39,7 @@
 		// A state change, comment or blockers edit anywhere may add or drop a card.
 		let timer;
 		const off = onLive((ev) => {
-			if (!['issue.state_changed', 'issue.deleted', 'issue.blockers', 'comment.added'].includes(ev.type)) return;
+			if (!['issue.state_changed', 'issue.updated', 'issue.deleted', 'issue.blockers', 'comment.added'].includes(ev.type)) return;
 			clearTimeout(timer);
 			timer = setTimeout(load, 200);
 		});
@@ -157,10 +158,19 @@
 					</div>
 					<div class="breason"><span class="av">{actorInitial(i, $aiName)}</span><p>{excerpt(i.reason)}</p></div>
 					<div class="bfoot">
-						{#if i.waitingOn.length}
+						{#if i.waitingOnLinks.length}
 							<span class="wl">Waiting on</span>
-							{#each i.waitingOn as key (key)}
-								<button class="wchip" onclick={() => openIssue(key)}>{key}</button>
+							{#each groupIssueLinks(i.waitingOnLinks, i.workspaceId) as [workspace, blockers] (workspace)}
+								<span class="wait-group" aria-label={workspace || 'This workspace'}>
+									{#if workspace && workspace !== 'no access'}<span class="wl">{workspace}</span>{/if}
+									{#each blockers as blocker (blocker.id)}
+										{#if blocker.noAccess}
+											<span class="wchip">{blocker.key} · no access</span>
+										{:else}
+											<a class="wchip" href={issueHref(blocker.key)} title={issueLinkTitle(blocker, i.workspaceId)}>{blocker.key}</a>
+										{/if}
+									{/each}
+								</span>
 							{/each}
 						{:else}
 							<span class="wl">Not waiting on another ticket</span>
@@ -338,7 +348,15 @@
 		font-family: var(--mono);
 		flex: none;
 	}
+	.wait-group {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		flex-wrap: wrap;
+	}
+
 	.wchip {
+		text-decoration: none;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -353,7 +371,7 @@
 	.wchip {
 		font-family: var(--mono);
 	}
-	.wchip:hover {
+	a.wchip:hover {
 		background: var(--hover);
 	}
 

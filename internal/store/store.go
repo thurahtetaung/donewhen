@@ -323,7 +323,8 @@ func (s *Store) GetIssue(ctx context.Context, wsID, id string) (models.Issue, er
 func (s *Store) getIssueTx(ctx context.Context, tx pgx.Tx, wsID, id string, lock bool) (models.Issue, error) {
 	q := `SELECT ` + issueCols + issueFrom + ` WHERE i.id=$1 AND i.workspace_id=$2`
 	if lock {
-		q += ` FOR UPDATE OF i`
+		// Link inserts can still take FK key-share locks on this issue.
+		q += ` FOR NO KEY UPDATE OF i`
 	}
 	is, err := scanIssue(tx.QueryRow(ctx, q, id, wsID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -376,13 +377,8 @@ func (s *Store) WorkspaceOfIssueKey(ctx context.Context, key string) (string, er
 // answers for ANY issue, so every caller must check membership on the result
 // before using it.
 func (s *Store) WorkspaceOfIssueRef(ctx context.Context, ref string) (string, error) {
-	var wsID string
-	err := s.pool.QueryRow(ctx,
-		`SELECT workspace_id FROM issues WHERE id::text = $1 OR upper(key) = upper($1)`, ref).Scan(&wsID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return wsID, err
+	loc, err := s.IssueLocation(ctx, "", ref)
+	return loc.WorkspaceID, err
 }
 
 // WorkspaceOf resolves the owning workspace of a row in one of the tenant
@@ -403,6 +399,7 @@ func (s *Store) WorkspaceOf(ctx context.Context, table, id string) (string, erro
 }
 
 type IssueInput struct {
+	IssueRelationsInput
 	Title         string
 	DescriptionMD string
 	StateID       string
@@ -431,6 +428,12 @@ func (s *Store) CreateIssue(ctx context.Context, wsID string, in IssueInput) (mo
 		return models.Issue{}, err
 	}
 	defer tx.Rollback(ctx)
+
+	if in.BlockedBy != nil {
+		if err := lockBlockers(ctx, tx); err != nil {
+			return models.Issue{}, err
+		}
+	}
 
 	stateID, err := s.resolveStateTx(ctx, tx, wsID, in.StateID, in.StateName)
 	if err != nil {
@@ -496,6 +499,15 @@ func (s *Store) CreateIssue(ctx context.Context, wsID string, in IssueInput) (mo
 	if err != nil {
 		return models.Issue{}, err
 	}
+	if err := setRelationsTx(ctx, tx, wsID, id, created.Key, in.IssueRelationsInput); err != nil {
+		return models.Issue{}, err
+	}
+	if in.BlockedBy != nil {
+		if err := checkReadyBlockers(ctx, tx, id, stateID); err != nil {
+			return models.Issue{}, err
+		}
+	}
+
 	stateName, err := scalarTx(ctx, tx, `SELECT name FROM workflow_states WHERE id=$1`, created.StateID)
 	if err != nil {
 		return models.Issue{}, err
@@ -600,6 +612,7 @@ func (s *Store) checkParentTx(ctx context.Context, tx pgx.Tx, wsID, selfKey, par
 
 // IssuePatch carries optional updates; nil fields are left unchanged.
 type IssuePatch struct {
+	IssueRelationsInput
 	Title         *string
 	DescriptionMD *string
 	StateID       *string
@@ -661,6 +674,12 @@ func (s *Store) UpdateIssue(ctx context.Context, wsID, id string, p IssuePatch) 
 	}
 	defer tx.Rollback(ctx)
 
+	if p.BlockedBy != nil {
+		if err := lockBlockers(ctx, tx); err != nil {
+			return models.Issue{}, err
+		}
+	}
+
 	// Lock the row first: "before" and the stale check are read under it, so a
 	// concurrent update cannot slip between them and our write.
 	before, err := s.getIssueTx(ctx, tx, wsID, id, true)
@@ -694,6 +713,10 @@ func (s *Store) UpdateIssue(ctx context.Context, wsID, id string, p IssuePatch) 
 		}
 	}
 
+	if err := setRelationsTx(ctx, tx, wsID, id, before.Key, p.IssueRelationsInput); err != nil {
+		return models.Issue{}, err
+	}
+
 	sets := []string{}
 	args := []any{}
 	n := 0
@@ -725,6 +748,9 @@ func (s *Store) UpdateIssue(ctx context.Context, wsID, id string, p IssuePatch) 
 			return models.Issue{}, err
 		}
 		if before.StateID != resolved {
+			if err := checkReadyBlockers(ctx, tx, id, resolved); err != nil {
+				return models.Issue{}, err
+			}
 			if err := s.gateTx(ctx, tx, id, resolved, p.ForceGate, p.GateOut); err != nil {
 				return models.Issue{}, err
 			}

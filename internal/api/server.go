@@ -263,6 +263,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/criteria/{id}", s.wsGuard(s.handleDeleteCriterion))
 	mux.HandleFunc("GET /api/issues/{id}/blockers", s.wsGuard(s.handleGetBlockers))
 	mux.HandleFunc("PUT /api/issues/{id}/blockers", s.wsGuard(s.handleSetBlockers))
+	mux.HandleFunc("POST /api/issue-links/resolve", s.wsGuard(s.handleResolveIssueLinks))
 	mux.HandleFunc("GET /api/blockers", s.wsGuard(s.handleListBlockLinks))
 	mux.HandleFunc("GET /api/blocked", s.wsGuard(s.handleListBlocked))
 	mux.HandleFunc("GET /api/views", s.wsGuard(s.handleListViews))

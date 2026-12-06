@@ -7,37 +7,41 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/johnreginald/donewhen/internal/models"
 )
 
-// Blocker is a ticket another waits on ("blocked by").
+// Blocker is a ticket on either end of a "blocked by" link.
 type Blocker struct {
-	ID       string `json:"id"`
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	State    string `json:"state"`
-	Category string `json:"category"`
+	models.IssueLink
+	State    string `json:"state,omitempty"`
+	Category string `json:"category,omitempty"`
 	// Done: no longer in the way — Done or Canceled.
 	Done bool `json:"done"`
 }
 
-// BlockLink is one "blocked by" edge in a workspace, for views that show
-// every ticket at once.
+// BlockLink is one "blocked by" edge touching a workspace.
 type BlockLink struct {
-	IssueID   string `json:"issueId"`
-	BlockerID string `json:"blockerId"`
-	Done      bool   `json:"done"`
+	IssueID   string           `json:"issueId"`
+	BlockerID string           `json:"blockerId"`
+	Done      bool             `json:"done"`
+	Issue     models.IssueLink `json:"issue"`
+	Blocker   models.IssueLink `json:"blocker"`
 }
 
-const blockerSelect = `
-	SELECT b.id, b.key, b.title, st.name, st.category, st.category IN ('completed', 'canceled')
-	FROM issue_blockers ib
-	JOIN issues b ON b.id = ib.%s
-	JOIN workflow_states st ON st.id = b.state_id
-	WHERE ib.%s = $1 AND b.workspace_id = $2
-	ORDER BY b.number`
-
-func (s *Store) listLinked(ctx context.Context, wsID, issueID, other, self string) ([]Blocker, error) {
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(blockerSelect, other, self), issueID, wsID)
+func (s *Store) listLinked(ctx context.Context, wsID, issueID, other, self string, visible []string) ([]Blocker, error) {
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT `+linkFields("b", "w")+`,
+			CASE WHEN w.id = ANY($2::uuid[]) THEN st.name ELSE '' END,
+			CASE WHEN w.id = ANY($2::uuid[]) THEN st.category ELSE '' END,
+			st.category IN ('completed', 'canceled')
+		FROM issue_blockers ib
+		JOIN issues src ON src.id = ib.%s
+		JOIN issues b ON b.id = ib.%s
+		JOIN workspaces w ON w.id = b.workspace_id
+		JOIN workflow_states st ON st.id = b.state_id
+		WHERE src.id = $1 AND src.workspace_id = $3
+		ORDER BY (w.id = $3) DESC, w.slug, b.number`, self, other), issueID, linkScope(wsID, visible), wsID)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +49,7 @@ func (s *Store) listLinked(ctx context.Context, wsID, issueID, other, self strin
 	out := []Blocker{}
 	for rows.Next() {
 		var b Blocker
-		if err := rows.Scan(&b.ID, &b.Key, &b.Title, &b.State, &b.Category, &b.Done); err != nil {
+		if err := rows.Scan(append(linkDest(&b.IssueLink), &b.State, &b.Category, &b.Done)...); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -54,23 +58,27 @@ func (s *Store) listLinked(ctx context.Context, wsID, issueID, other, self strin
 }
 
 // ListBlockers lists the tickets that block an issue.
-func (s *Store) ListBlockers(ctx context.Context, wsID, issueID string) ([]Blocker, error) {
-	return s.listLinked(ctx, wsID, issueID, "blocker_id", "issue_id")
+func (s *Store) ListBlockers(ctx context.Context, wsID, issueID string, visible ...string) ([]Blocker, error) {
+	return s.listLinked(ctx, wsID, issueID, "blocker_id", "issue_id", visible)
 }
 
 // ListBlocking lists the tickets an issue blocks.
-func (s *Store) ListBlocking(ctx context.Context, wsID, issueID string) ([]Blocker, error) {
-	return s.listLinked(ctx, wsID, issueID, "issue_id", "blocker_id")
+func (s *Store) ListBlocking(ctx context.Context, wsID, issueID string, visible ...string) ([]Blocker, error) {
+	return s.listLinked(ctx, wsID, issueID, "issue_id", "blocker_id", visible)
 }
 
-// ListBlockLinks lists every "blocked by" edge in a workspace.
-func (s *Store) ListBlockLinks(ctx context.Context, wsID string) ([]BlockLink, error) {
+// ListBlockLinks lists edges with an issue or a blocker in the workspace.
+func (s *Store) ListBlockLinks(ctx context.Context, wsID string, visible ...string) ([]BlockLink, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT ib.issue_id, ib.blocker_id, st.category IN ('completed', 'canceled')
+		SELECT st.category IN ('completed', 'canceled'), `+linkFields("i", "iw")+`, `+linkFields("b", "bw")+`
 		FROM issue_blockers ib
+		JOIN issues i ON i.id = ib.issue_id
+		JOIN workspaces iw ON iw.id = i.workspace_id
 		JOIN issues b ON b.id = ib.blocker_id
+		JOIN workspaces bw ON bw.id = b.workspace_id
 		JOIN workflow_states st ON st.id = b.state_id
-		WHERE b.workspace_id = $1`, wsID)
+		WHERE i.workspace_id = $1 OR b.workspace_id = $1
+		ORDER BY (bw.id = $1) DESC, bw.slug, b.number, iw.slug, i.number`, wsID, linkScope(wsID, visible))
 	if err != nil {
 		return nil, err
 	}
@@ -78,80 +86,48 @@ func (s *Store) ListBlockLinks(ctx context.Context, wsID string) ([]BlockLink, e
 	out := []BlockLink{}
 	for rows.Next() {
 		var l BlockLink
-		if err := rows.Scan(&l.IssueID, &l.BlockerID, &l.Done); err != nil {
+		if err := rows.Scan(append(append([]any{&l.Done}, linkDest(&l.Issue)...), linkDest(&l.Blocker)...)...); err != nil {
 			return nil, err
 		}
+		l.IssueID, l.BlockerID = l.Issue.ID, l.Blocker.ID
 		out = append(out, l)
 	}
 	return out, rows.Err()
 }
 
-// SetBlockers replaces the tickets that block an issue. Each must be in the
-// same workspace, not the issue itself, and must not already depend on it —
-// a cycle would block both forever.
-//
-// Everything runs in one transaction. A workspace-wide advisory lock
-// serialises blocker writes so two concurrent requests (A→B and B→A) cannot
-// each pass the cycle check against the other's uncommitted edge; the issue
-// row is locked as well.
+// Blocker writes share a transaction lock across workspaces, so two concurrent
+// writes cannot each miss the other's edge during the cycle check.
+func lockBlockers(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('issue_blockers'))`)
+	return err
+}
+
+// SetBlockers replaces the blocker list for a trusted store caller.
 func (s *Store) SetBlockers(ctx context.Context, wsID, issueID string, refs []string) ([]Blocker, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('issue_blockers:' || $1::text))`, wsID); err != nil {
+	if err := lockBlockers(ctx, tx); err != nil {
 		return nil, err
 	}
-	var locked string
-	if err := tx.QueryRow(ctx,
-		`SELECT id FROM issues WHERE id::text = $1 AND workspace_id = $2 FOR UPDATE`, issueID, wsID).Scan(&locked); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
+	var id, key string
+	err = tx.QueryRow(ctx, `SELECT id, key FROM issues WHERE id::text = $1 AND workspace_id = $2 FOR NO KEY UPDATE`,
+		issueID, wsID).Scan(&id, &key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	issueID = locked
-
-	ids := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		ref = strings.TrimSpace(ref)
-		if ref == "" {
-			continue
-		}
-		var bid, bkey string
-		err := tx.QueryRow(ctx,
-			`SELECT id, key FROM issues WHERE workspace_id = $1 AND (id::text = $2 OR upper(key) = upper($2))`,
-			wsID, ref).Scan(&bid, &bkey)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, invalid("invalid_blocker: no ticket %q in this workspace", ref)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if bid == issueID {
-			return nil, invalid("a ticket cannot block itself")
-		}
-		if cyc, err := dependsOn(ctx, tx, bid, issueID); err != nil {
-			return nil, err
-		} else if cyc {
-			return nil, invalid("%s already waits on this ticket; making it a blocker would block both forever", bkey)
-		}
-		ids = append(ids, bid)
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM issue_blockers WHERE issue_id = $1`, issueID); err != nil {
+	if err := setIssueLinksTx(ctx, tx, wsID, id, key, refs, nil, true); err != nil {
 		return nil, err
-	}
-	for _, id := range ids {
-		if _, err := tx.Exec(ctx, `INSERT INTO issue_blockers (issue_id, blocker_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-			issueID, id); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return s.ListBlockers(ctx, wsID, issueID)
+	return s.ListBlockers(ctx, wsID, id)
 }
 
 // dependsOn reports whether from waits on to, directly or through others.
@@ -165,4 +141,43 @@ func dependsOn(ctx context.Context, tx pgx.Tx, from, to string) (bool, error) {
 		)
 		SELECT EXISTS (SELECT 1 FROM up WHERE id = $2)`, from, to).Scan(&found)
 	return found, err
+}
+
+func checkReadyBlockers(ctx context.Context, tx pgx.Tx, issueID, stateID string) error {
+	var keys []string
+	if err := tx.QueryRow(ctx, `SELECT ARRAY(
+		SELECT b.key FROM issue_blockers ib
+		JOIN issues b ON b.id = ib.blocker_id
+		JOIN workflow_states bs ON bs.id = b.state_id
+		JOIN workflow_states target ON target.id = $2
+		WHERE ib.issue_id = $1 AND lower(target.name) = 'ready'
+		  AND bs.category NOT IN ('completed', 'canceled')
+		ORDER BY b.key)`, issueID, stateID).Scan(&keys); err != nil {
+		return err
+	}
+	if len(keys) != 0 {
+		return fmt.Errorf("%w: open_blockers: cannot move to Ready while waiting on %s", ErrConflict, strings.Join(keys, ", "))
+	}
+	return nil
+}
+
+// LinkedWorkspaces finds the other boards whose issue links may need a refresh.
+func (s *Store) LinkedWorkspaces(ctx context.Context, wsID, issueID string) ([]string, error) {
+	var ids []string
+	err := s.pool.QueryRow(ctx, `
+		WITH src AS (SELECT id FROM issues WHERE id = $1 AND workspace_id = $2)
+		SELECT ARRAY(
+			SELECT i.workspace_id FROM issue_blockers ib
+			JOIN src ON src.id = ib.blocker_id JOIN issues i ON i.id = ib.issue_id
+			WHERE i.workspace_id <> $2
+			UNION
+			SELECT i.workspace_id FROM issue_blockers ib
+			JOIN src ON src.id = ib.issue_id JOIN issues i ON i.id = ib.blocker_id
+			WHERE i.workspace_id <> $2
+			UNION
+			SELECT i.workspace_id FROM issue_references ir
+			JOIN src ON src.id = ir.reference_id JOIN issues i ON i.id = ir.issue_id
+			WHERE i.workspace_id <> $2
+		)`, issueID, wsID).Scan(&ids)
+	return ids, err
 }

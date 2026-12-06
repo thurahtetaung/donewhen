@@ -1,7 +1,8 @@
 <script>
 	import { renderMarkdown, renderMermaid } from '$lib/markdown.js';
+	import { api } from '$lib/api.js';
 	import DiagramViewer from './DiagramViewer.svelte';
-	import { keyPrefix } from '$lib/store.js';
+	import { activeWorkspace, keyPrefix } from '$lib/store.js';
 
 	let { source = '' } = $props();
 	let el = $state(null);
@@ -22,13 +23,25 @@
 
 	$effect(() => {
 		const src = source;
-		// Keys of the active workspace link to their issue. keyPrefix tells only
-		// when the prefix changes, so text and diagrams are not redrawn for
-		// nothing.
 		const prefix = $keyPrefix;
+		const workspaceId = $activeWorkspace?.id;
 		if (!el) return;
-		el.innerHTML = renderMarkdown(src, prefix);
-		renderMermaid(el);
+		const target = el;
+		const collect = new Set();
+		target.innerHTML = renderMarkdown(src, prefix, { collect });
+		let current = true;
+		if (workspaceId && collect.size) {
+			api.resolveIssueLinks([...collect]).then((links) => {
+				if (current && links && Object.keys(links).length) {
+					target.innerHTML = renderMarkdown(src, prefix, { links, workspaceId });
+				}
+			}).catch(() => {}).finally(() => {
+				if (current) renderMermaid(target);
+			});
+		} else {
+			renderMermaid(target);
+		}
+		return () => { current = false; };
 	});
 </script>
 
@@ -101,8 +114,12 @@
 	.markdown :global(a) {
 		color: var(--accent);
 	}
-	.markdown :global(a.issue-key) {
+	.markdown :global(.issue-key) {
 		white-space: nowrap;
+	}
+	.markdown :global(.issue-workspace),
+	.markdown :global(span.issue-key) {
+		color: var(--ink-3);
 	}
 	.markdown :global(blockquote) {
 		border-left: 3px solid var(--line-strong);
